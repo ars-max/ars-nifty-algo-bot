@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  test-code:
+  test-and-preview:
     runs-on: ubuntu-22.04
     env:
       GROWW_API_KEY: ${{ secrets.GROWW_API_KEY }}
@@ -16,16 +16,54 @@ jobs:
       WEB_USER: ${{ secrets.WEB_USER }}
       WEB_PASS: ${{ secrets.WEB_PASS }}
     steps:
-      - name: Checkout Code
+      - name: 1. Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Dependencies & Verify Secrets
+      - name: 2. Test Ubuntu Setup Script (setup.sh)
         run: |
-          pip install growwapi pyotp requests pandas flask matplotlib mplfinance
+          chmod +x setup.sh
+          ./setup.sh
+
+      - name: 3. Verify Syntax & Secrets Loading
+        run: |
+          source ~/nifty_bot/venv/bin/activate
+          python3 -m py_compile groww_bot.py
           python3 -c "import groww_bot; assert groww_bot.cfg['groww_api_key'], 'GROWW_API_KEY missing!'; print('All checks passed!')"
 
+      - name: 4. Run Bot & Open Live Web Preview (3 Mins)
+        run: |
+          source ~/nifty_bot/venv/bin/activate
+          
+          # Start the bot in the background
+          python3 groww_bot.py > bot_run.log 2>&1 &
+          sleep 4
+          
+          # Show startup logs (verifies Groww login & Telegram alert)
+          cat bot_run.log
+          
+          # Expose port 5000 via Cloudflare Quick Tunnel
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
+          chmod +x cloudflared
+          ./cloudflared tunnel --url http://localhost:5000 > tunnel.log 2>&1 &
+          sleep 6
+          
+          PREVIEW_URL=$(grep -o 'https://[-a-zA-Z0-9]*\.trycloudflare\.com' tunnel.log | head -n 1)
+          echo "===================================================="
+          echo "🌐 LIVE TEST LINK (Valid for 3 mins): $PREVIEW_URL"
+          echo "👤 Login Username: $WEB_USER"
+          echo "===================================================="
+          
+          echo "### 🌐 Temporary Live Test Dashboard" >> $GITHUB_STEP_SUMMARY
+          echo "- **Preview Link:** [$PREVIEW_URL]($PREVIEW_URL)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Username:** \`$WEB_USER\`" >> $GITHUB_STEP_SUMMARY
+          
+          # Keep the runner alive for 3 minutes so you can test the UI
+          sleep 180
+
+  # Runs ONLY when you add SERVER_IP to your GitHub Secrets later
   deploy-to-server:
-    needs: test-code
+    needs: test-and-preview
+    if: ${{ secrets.SERVER_IP != '' }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout Code
@@ -66,4 +104,5 @@ jobs:
             EOF
             chmod 600 .env
             sudo systemctl restart niftybot.service
-            echo "Deployment Complete!"
+            sleep 2
+            sudo systemctl is-active niftybot.service
