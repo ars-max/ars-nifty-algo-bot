@@ -215,4 +215,328 @@ HTML_TEMPLATE = """
                 });
             }
 
-            const tbody = document.getElementById('trade-
+            const tbody = document.getElementById('trade-table');
+            tbody.innerHTML = data.trade_history.map(t => 
+                `<tr><td>${t.no}</td><td>${t.symbol}</td><td>${t.entry}</td><td>${t.exit}</td><td>${t.reason}</td><td class="${t.pts>=0?'green':'red'}">${t.pts}</td></tr>`
+            ).join('');
+        }
+        setInterval(updateDashboard, 5000);
+        updateDashboard();
+    </script>
+</body>
+</html>
+"""
+
+@app.route('/')
+def index():
+    return render_template_string(HTML_TEMPLATE)
+
+@app.route('/api/state')
+def get_state():
+    BOT_STATE["lot_size"] = LOT_SIZE
+    return jsonify(BOT_STATE)
+
+def start_web_server():
+    app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+
+# --- Telegram & Logging Helpers ---
+def send_tg(msg):
+    try:
+        t, cid = cfg.get("tg_token"), cfg.get("tg_chat_id")
+        if t and cid:
+            requests.post(f"https://api.telegram.org/bot{t}/sendMessage", data={"chat_id": cid, "text": msg}, timeout=5)
+    except Exception:
+        pass
+
+def send_tg_photo(filepath, caption=""):
+    try:
+        t, cid = cfg.get("tg_token"), cfg.get("tg_chat_id")
+        if t and cid:
+            with open(filepath, "rb") as f:
+                requests.post(f"https://api.telegram.org/bot{t}/sendPhoto", data={"chat_id": cid, "caption": caption}, files={"photo": f}, timeout=15)
+    except Exception as e:
+        print("Photo send error:", e)
+
+def send_tg_doc(filepath, caption=""):
+    try:
+        t, cid = cfg.get("tg_token"), cfg.get("tg_chat_id")
+        if t and cid:
+            with open(filepath, "rb") as f:
+                requests.post(f"https://api.telegram.org/bot{t}/sendDocument", data={"chat_id": cid, "caption": caption}, files={"document": f}, timeout=10)
+    except Exception:
+        pass
+
+def log(msg, alert=False):
+    line = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {msg}"
+    print(line, flush=True)
+    with open(os.path.join(BASE_DIR, 'bot_log.txt'), 'a') as f:
+        f.write(line + '\n')
+    if alert:
+        send_tg(msg)
+
+def record_csv(trade_no, symbol, side, entry_t, entry_p, exit_t, exit_p, reason, pts):
+    fname = os.path.join(BASE_DIR, f"trades_{dt.date.today()}.csv")
+    exists = os.path.exists(fname)
+    with open(fname, "a") as f:
+        if not exists:
+            f.write("Trade No,Symbol,Entry Time,Entry Price,Exit Time,Exit Price,Reason,Points,Rupees\n")
+        f.write(f"{trade_no},{symbol},{entry_t},{entry_p},{exit_t},{exit_p},{reason},{pts:+.2f},{pts*LOT_SIZE:+.2f}\n")
+    BOT_STATE["trade_history"].append({"no": trade_no, "symbol": symbol, "entry": entry_p, "exit": exit_p, "reason": reason, "pts": pts})
+    return fname
+
+def send_chart_snapshot(symbol, candle_data, morning_high, entry=None, sl=None, tgt=None, caption=""):
+    try:
+        if not candle_data:
+            return
+        df = pd.DataFrame(candle_data, columns=['Date', 'Open', 'High', 'Low', 'Close'])
+        df.set_index('Date', inplace=True)
+        
+        lines = [morning_high]
+        colors = ['orange']
+        if entry and sl and tgt:
+            lines.extend([entry, tgt, sl])
+            colors.extend(['blue', 'green', 'red'])
+            
+        img_path = os.path.join(BASE_DIR, f"{symbol}_snap.png")
+        hlines = dict(hlines=lines, colors=colors, linestyle='-.', linewidths=1.5)
+        mpf.plot(df, type='candle', style='charles', title=f"{symbol} Chart Snapshot", hlines=hlines, savefig=img_path)
+        send_tg_photo(img_path, caption=caption)
+    except Exception as e:
+        log(f"Chart snapshot error: {e}")
+
+# --- Groww API Functions ---
+def login():
+    global groww
+    totp_code = pyotp.TOTP(cfg['groww_totp_secret']).now()
+    access_token = GrowwAPI.get_access_token(api_key=cfg['groww_api_key'], totp=totp_code)
+    groww = GrowwAPI(access_token)
+    log("Groww Login Successful! Web Monitor running on Port 5000.", alert=True)
+
+def get_scrip_master():
+    df = groww.get_all_instruments()
+    return df.to_dict('records')
+
+def pick_expiry(master, today):
+    expiries = set()
+    for item in master:
+        if item.get('exchange') == 'NSE' and item.get('segment') == 'FNO' and item.get('underlying_symbol') == 'NIFTY':
+            try:
+                exp = dt.datetime.strptime(str(item['expiry_date'])[:10], '%Y-%m-%d').date()
+                if exp >= today:
+                    expiries.add(exp)
+            except Exception:
+                pass
+    sorted_exp = sorted(list(expiries))
+    is_expiry_day = (sorted_exp[0] == today)
+    return (sorted_exp[1] if is_expiry_day else sorted_exp[0]), is_expiry_day
+
+def get_opt(master, expiry, strike, opt_type):
+    exp_str = expiry.strftime('%Y-%m-%d')
+    for item in master:
+        if (item.get('segment') == 'FNO' and item.get('underlying_symbol') == 'NIFTY' and
+            str(item.get('expiry_date', '')).startswith(exp_str) and item.get('instrument_type') == opt_type):
+            if abs(float(item.get('strike_price', 0)) - strike) < 1:
+                return {'symbol': item['trading_symbol'], 'exch': 'NSE', 'segment': 'FNO'}
+    return None
+
+def candles(inst, start_dt, end_dt):
+    try:
+        res = groww.get_historical_candle_data(
+            trading_symbol=inst['symbol'], exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
+            start_time=start_dt.strftime("%Y-%m-%d %H:%M:%S"), end_time=end_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            interval_in_minutes=1
+        )
+        out = []
+        if res and 'candles' in res:
+            for r in res['candles']:
+                t = dt.datetime.fromtimestamp(r[0]) if isinstance(r[0], (int, float)) else dt.datetime.fromisoformat(str(r[0])[:19])
+                out.append((t, float(r[1]), float(r[2]), float(r[3]), float(r[4])))
+        return out
+    except Exception:
+        return []
+
+def update_dashboard_candles(legs, today):
+    start_day = dt.datetime.combine(today, dt.time(9, 15))
+    now = dt.datetime.now()
+    for k, leg in legs.items():
+        c_list = candles(leg, start_day, now)
+        formatted = [{"x": int(x[0].timestamp() * 1000), "y": [x[1], x[2], x[3], x[4]]} for x in c_list]
+        if k == 'CE':
+            BOT_STATE["ce_candles"] = formatted
+        else:
+            BOT_STATE["pe_candles"] = formatted
+
+def place(inst, side, otype, price=0.0, trigger=None):
+    if PAPER_MODE:
+        log(f"PAPER {side} {inst['symbol']} {otype} price={price} trigger={trigger}")
+        return 'PAPER'
+    order_type = groww.ORDER_TYPE_STOP_LOSS if otype == 'SL' else (groww.ORDER_TYPE_LIMIT if otype == 'LIMIT' else groww.ORDER_TYPE_MARKET)
+    txn_type = groww.TRANSACTION_TYPE_BUY if side == 'BUY' else groww.TRANSACTION_TYPE_SELL
+    params = {
+        "trading_symbol": inst['symbol'], "quantity": LOTS * LOT_SIZE, "validity": groww.VALIDITY_DAY,
+        "exchange": groww.EXCHANGE_NSE, "segment": groww.SEGMENT_FNO, "product": groww.PRODUCT_MIS,
+        "order_type": order_type, "transaction_type": txn_type,
+        "price": round(price, 1) if otype != 'MARKET' else 0.0
+    }
+    if trigger:
+        params["trigger_price"] = round(trigger, 1)
+    res = groww.place_order(**params)
+    return res.get('groww_order_id', 'UNKNOWN')
+
+def clear_active_levels():
+    BOT_STATE["active_trade"] = "None"
+    BOT_STATE["active_leg"] = None
+    BOT_STATE["entry_price"] = None
+    BOT_STATE["sl_price"] = None
+    BOT_STATE["tgt_price"] = None
+
+def run_trade(leg_key, inst, entry, morning_high, trade_no, legs, today):
+    sl, tgt = round(entry - SL_PTS, 1), round(entry + TGT_PTS, 1)
+    
+    BOT_STATE["active_leg"] = leg_key
+    BOT_STATE["entry_price"] = entry
+    BOT_STATE["sl_price"] = sl
+    BOT_STATE["tgt_price"] = tgt
+    BOT_STATE["active_trade"] = f"Order Placed: {inst['symbol']} @ {entry}"
+    
+    c_today = candles(inst, dt.datetime.combine(today, dt.time(9, 15)), dt.datetime.now())
+    send_chart_snapshot(inst['symbol'], c_today, morning_high, entry, sl, tgt,
+                        caption=f"🟡 Order Placed: {inst['symbol']}\n🔵 Entry: {entry} | 🟢 TGT: {tgt} | 🔴 SL: {sl}")
+
+    place(inst, 'BUY', 'SL', price=entry + 0.5, trigger=entry)
+    filled = False
+    entry_time = ""
+    
+    while dt.datetime.now().time() < END_TIME:
+        time.sleep(60)
+        update_dashboard_candles(legs, today)
+        now = dt.datetime.now().replace(second=0, microsecond=0)
+        c = candles(inst, now - dt.timedelta(minutes=1), now)
+        if not c:
+            continue
+        _, _, hi, lo, _ = c[-1]
+        
+        if not filled:
+            if hi < entry:
+                continue
+            filled = True
+            entry_time = dt.datetime.now().strftime("%H:%M:%S")
+            BOT_STATE["active_trade"] = f"ACTIVE BUY: {inst['symbol']} @ {entry}"
+            send_tg(f"🟢 Entry Filled: {inst['symbol']} @ {entry} | Target: {tgt} | SL: {sl}")
+            
+        if lo <= sl:
+            place(inst, 'SELL', 'MARKET')
+            c_now = candles(inst, dt.datetime.combine(today, dt.time(9, 15)), dt.datetime.now())
+            send_chart_snapshot(inst['symbol'], c_now, morning_high, entry, sl, tgt, caption=f"🔴 SL HIT: {inst['symbol']} (-{SL_PTS} pts)")
+            record_csv(trade_no, inst['symbol'], 'BUY', entry_time, entry, dt.datetime.now().strftime("%H:%M:%S"), sl, 'SL HIT', -SL_PTS)
+            clear_active_levels()
+            return -SL_PTS
+            
+        if hi >= tgt:
+            place(inst, 'SELL', 'LIMIT', price=tgt)
+            c_now = candles(inst, dt.datetime.combine(today, dt.time(9, 15)), dt.datetime.now())
+            send_chart_snapshot(inst['symbol'], c_now, morning_high, entry, sl, tgt, caption=f"✅ TARGET HIT: {inst['symbol']} (+{TGT_PTS} pts)")
+            record_csv(trade_no, inst['symbol'], 'BUY', entry_time, entry, dt.datetime.now().strftime("%H:%M:%S"), tgt, 'TARGET HIT', TGT_PTS)
+            clear_active_levels()
+            return TGT_PTS
+            
+    if filled:
+        place(inst, 'SELL', 'MARKET')
+        record_csv(trade_no, inst['symbol'], 'BUY', entry_time, entry, dt.datetime.now().strftime("%H:%M:%S"), entry, 'TIME EXIT', 0.0)
+    clear_active_levels()
+    return 0.0
+
+def main():
+    threading.Thread(target=start_web_server, daemon=True).start()
+    login()
+    BOT_STATE["status"] = "Waiting for 9:30 AM"
+    master = get_scrip_master()
+    today = dt.date.today()
+    
+    while dt.datetime.now().time() < dt.time(9, 30, 5):
+        time.sleep(1)
+
+    nifty = {'symbol': 'NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
+    t0 = dt.datetime.combine(today, STRIKE_TIME)
+    idx = candles(nifty, t0, t0 + dt.timedelta(minutes=1))
+    close = idx[0][4]
+    atm = round(close / 50) * 50
+    ce_strike, pe_strike = atm - ITM_OFFSET, atm + ITM_OFFSET
+
+    expiry, _ = pick_expiry(master, today)
+    legs = {'CE': get_opt(master, expiry, ce_strike, 'CE'), 'PE': get_opt(master, expiry, pe_strike, 'PE')}
+    
+    BOT_STATE["nifty_close"] = close
+    BOT_STATE["atm"] = atm
+    BOT_STATE["ce_symbol"] = legs['CE']['symbol']
+    BOT_STATE["pe_symbol"] = legs['PE']['symbol']
+
+    highs = {}
+    for k, leg in legs.items():
+        c = candles(leg, dt.datetime.combine(today, START_RANGE), dt.datetime.combine(today, END_RANGE) + dt.timedelta(minutes=1))
+        hi_val = max(x[2] for x in c)
+        highs[k] = hi_val
+        if k == 'CE': BOT_STATE["ce_high"] = hi_val
+        else: BOT_STATE["pe_high"] = hi_val
+        send_chart_snapshot(leg['symbol'], c, hi_val, caption=f"📸 {leg['symbol']} 9:16-9:29 Range | Morning High: {hi_val}")
+
+    update_dashboard_candles(legs, today)
+    BOT_STATE["status"] = "Live Trading Active"
+
+    pnl, trades, last_min = 0.0, 0, dt.datetime.combine(today, dt.time(9, 30))
+    reentry_leg, reentry_price = None, None
+    
+    while dt.datetime.now().time() < END_TIME:
+        if pnl <= DAY_MAX_LOSS or pnl >= DAY_MAX_PROFIT or (trades >= 5 and pnl >= SIDEWAYS_PROFIT):
+            BOT_STATE["status"] = "Stopped (Daily Limit)"
+            break
+            
+        if reentry_leg is not None:
+            k, leg, entry = reentry_leg, legs[reentry_leg], reentry_price
+            trades += 1
+            BOT_STATE["trades_count"] = trades
+            res = run_trade(k, leg, entry, highs[k], trades, legs, today)
+            pnl += res
+            BOT_STATE["pnl"] = pnl
+            if res < 0 and entry <= highs[k]:
+                reentry_leg, reentry_price = k, entry
+            else:
+                reentry_leg, reentry_price = None, None
+            continue
+
+        now = dt.datetime.now().replace(second=0, microsecond=0)
+        if now == last_min or dt.datetime.now().second < 4:
+            time.sleep(1)
+            continue
+        last_min = now
+        update_dashboard_candles(legs, today)
+        
+        for k, leg in legs.items():
+            c = candles(leg, now - dt.timedelta(minutes=1), now)
+            if not c: continue
+            cl, hi = c[-1][4], highs[k]
+            dist = hi - cl
+            entry = None
+            if trades == 0:
+                if cl > hi or 0 <= dist <= 12: entry = hi + 6
+                elif dist >= 24: entry = hi - 6
+            else:
+                if cl > hi: entry = hi + 6
+                    
+            if entry is not None:
+                trades += 1
+                BOT_STATE["trades_count"] = trades
+                res = run_trade(k, leg, entry, highs[k], trades, legs, today)
+                pnl += res
+                BOT_STATE["pnl"] = pnl
+                if res < 0 and entry <= highs[k]:
+                    reentry_leg, reentry_price = k, entry
+                break
+
+    BOT_STATE["status"] = "Market Closed (3:00 PM)"
+    csv_file = os.path.join(BASE_DIR, f"trades_{today}.csv")
+    if os.path.exists(csv_file):
+        send_tg_doc(csv_file, caption=f"📊 Trading Report ({today}) | Net PnL: {pnl:+.2f} pts")
+
+if __name__ == "__main__":
+    main()
