@@ -416,4 +416,149 @@ def run_trade(leg_key, inst, entry, morning_high, trade_no, legs, today):
     
     c_today = candles(inst, dt.datetime.combine(today, dt.time(9, 15)), dt.datetime.now())
     send_chart_snapshot(inst['symbol'], c_today, morning_high, entry, sl, tgt,
-                        caption=f"🟡 Order Placed: {inst['symbol']}\n🔵 Entry: {entry}
+                        caption=f"🟡 Order Placed: {inst['symbol']}\n🔵 Entry: {entry} | 🟢 TGT: {tgt} | 🔴 SL: {sl}")
+
+    place(inst, 'BUY', 'SL', price=entry + 0.5, trigger=entry)
+    filled = False
+    entry_time = ""
+    
+    while dt.datetime.now().time() < END_TIME:
+        time.sleep(60)
+        update_dashboard_candles(legs, today)
+        now = dt.datetime.now().replace(second=0, microsecond=0)
+        c = candles(inst, now - dt.timedelta(minutes=1), now)
+        if not c:
+            continue
+        _, _, hi, lo, _ = c[-1]
+        
+        if not filled:
+            if hi < entry:
+                continue
+            filled = True
+            entry_time = dt.datetime.now().strftime("%H:%M:%S")
+            BOT_STATE["active_trade"] = f"ACTIVE BUY: {inst['symbol']} @ {entry}"
+            send_tg(f"🟢 Entry Filled: {inst['symbol']} @ {entry} | Target: {tgt} | SL: {sl}")
+            
+        if lo <= sl:
+            place(inst, 'SELL', 'MARKET')
+            c_now = candles(inst, dt.datetime.combine(today, dt.time(9, 15)), dt.datetime.now())
+            send_chart_snapshot(inst['symbol'], c_now, morning_high, entry, sl, tgt, caption=f"🔴 SL HIT: {inst['symbol']} (-{SL_PTS} pts)")
+            record_csv(trade_no, inst['symbol'], 'BUY', entry_time, entry, dt.datetime.now().strftime("%H:%M:%S"), sl, 'SL HIT', -SL_PTS)
+            clear_active_levels()
+            return -SL_PTS
+            
+        if hi >= tgt:
+            place(inst, 'SELL', 'LIMIT', price=tgt)
+            c_now = candles(inst, dt.datetime.combine(today, dt.time(9, 15)), dt.datetime.now())
+            send_chart_snapshot(inst['symbol'], c_now, morning_high, entry, sl, tgt, caption=f"✅ TARGET HIT: {inst['symbol']} (+{TGT_PTS} pts)")
+            record_csv(trade_no, inst['symbol'], 'BUY', entry_time, entry, dt.datetime.now().strftime("%H:%M:%S"), tgt, 'TARGET HIT', TGT_PTS)
+            clear_active_levels()
+            return TGT_PTS
+            
+    if filled:
+        place(inst, 'SELL', 'MARKET')
+        record_csv(trade_no, inst['symbol'], 'BUY', entry_time, entry, dt.datetime.now().strftime("%H:%M:%S"), entry, 'TIME EXIT', 0.0)
+    clear_active_levels()
+    return 0.0
+
+def main():
+    threading.Thread(target=start_web_server, daemon=True).start()
+    try:
+        login()
+        BOT_STATE["status"] = "Waiting for 9:30 AM"
+    except Exception as e:
+        BOT_STATE["status"] = f"Login Error: {e}"
+        log(f"Login failed (Web Dashboard still active): {e}", alert=True)
+        while True:
+            time.sleep(60)
+
+    master = get_scrip_master()
+    today = dt.date.today()
+    
+    while dt.datetime.now().time() < dt.time(9, 30, 5):
+        time.sleep(1)
+
+    nifty = {'symbol': 'NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
+    t0 = dt.datetime.combine(today, STRIKE_TIME)
+    idx = candles(nifty, t0, t0 + dt.timedelta(minutes=1))
+    close = idx[0][4]
+    atm = round(close / 50) * 50
+    ce_strike, pe_strike = atm - ITM_OFFSET, atm + ITM_OFFSET
+
+    expiry, _ = pick_expiry(master, today)
+    legs = {'CE': get_opt(master, expiry, ce_strike, 'CE'), 'PE': get_opt(master, expiry, pe_strike, 'PE')}
+    
+    BOT_STATE["nifty_close"] = close
+    BOT_STATE["atm"] = atm
+    BOT_STATE["ce_symbol"] = legs['CE']['symbol']
+    BOT_STATE["pe_symbol"] = legs['PE']['symbol']
+
+    highs = {}
+    for k, leg in legs.items():
+        c = candles(leg, dt.datetime.combine(today, START_RANGE), dt.datetime.combine(today, END_RANGE) + dt.timedelta(minutes=1))
+        hi_val = max(x[2] for x in c)
+        highs[k] = hi_val
+        if k == 'CE': BOT_STATE["ce_high"] = hi_val
+        else: BOT_STATE["pe_high"] = hi_val
+        send_chart_snapshot(leg['symbol'], c, hi_val, caption=f"📸 {leg['symbol']} 9:16-9:29 Range | Morning High: {hi_val}")
+
+    update_dashboard_candles(legs, today)
+    BOT_STATE["status"] = "Live Trading Active"
+
+    pnl, trades, last_min = 0.0, 0, dt.datetime.combine(today, dt.time(9, 30))
+    reentry_leg, reentry_price = None, None
+    
+    while dt.datetime.now().time() < END_TIME:
+        if pnl <= DAY_MAX_LOSS or pnl >= DAY_MAX_PROFIT or (trades >= 5 and pnl >= SIDEWAYS_PROFIT):
+            BOT_STATE["status"] = "Stopped (Daily Limit)"
+            break
+            
+        if reentry_leg is not None:
+            k, leg, entry = reentry_leg, legs[reentry_leg], reentry_price
+            trades += 1
+            BOT_STATE["trades_count"] = trades
+            res = run_trade(k, leg, entry, highs[k], trades, legs, today)
+            pnl += res
+            BOT_STATE["pnl"] = pnl
+            if res < 0 and entry <= highs[k]:
+                reentry_leg, reentry_price = k, entry
+            else:
+                reentry_leg, reentry_price = None, None
+            continue
+
+        now = dt.datetime.now().replace(second=0, microsecond=0)
+        if now == last_min or dt.datetime.now().second < 4:
+            time.sleep(1)
+            continue
+        last_min = now
+        update_dashboard_candles(legs, today)
+        
+        for k, leg in legs.items():
+            c = candles(leg, now - dt.timedelta(minutes=1), now)
+            if not c: continue
+            cl, hi = c[-1][4], highs[k]
+            dist = hi - cl
+            entry = None
+            if trades == 0:
+                if cl > hi or 0 <= dist <= 12: entry = hi + 6
+                elif dist >= 24: entry = hi - 6
+            else:
+                if cl > hi: entry = hi + 6
+                    
+            if entry is not None:
+                trades += 1
+                BOT_STATE["trades_count"] = trades
+                res = run_trade(k, leg, entry, highs[k], trades, legs, today)
+                pnl += res
+                BOT_STATE["pnl"] = pnl
+                if res < 0 and entry <= highs[k]:
+                    reentry_leg, reentry_price = k, entry
+                break
+
+    BOT_STATE["status"] = "Market Closed (3:00 PM)"
+    csv_file = os.path.join(BASE_DIR, f"trades_{today}.csv")
+    if os.path.exists(csv_file):
+        send_tg_doc(csv_file, caption=f"📊 Trading Report ({today}) | Net PnL: {pnl:+.2f} pts")
+
+if __name__ == "__main__":
+    main()
