@@ -1,1 +1,69 @@
-test
+name: Test & Deploy to Ubuntu Server
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  test-code:
+    runs-on: ubuntu-22.04
+    env:
+      GROWW_API_KEY: ${{ secrets.GROWW_API_KEY }}
+      GROWW_TOTP_SECRET: ${{ secrets.GROWW_TOTP_SECRET }}
+      TG_TOKEN: ${{ secrets.TG_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      WEB_USER: ${{ secrets.WEB_USER }}
+      WEB_PASS: ${{ secrets.WEB_PASS }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies & Verify Secrets
+        run: |
+          pip install growwapi pyotp requests pandas flask matplotlib mplfinance
+          python3 -c "import groww_bot; assert groww_bot.cfg['groww_api_key'], 'GROWW_API_KEY missing!'; print('All checks passed!')"
+
+  deploy-to-server:
+    needs: test-code
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Copy Bot & Setup Scripts to Server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: "groww_bot.py,setup.sh"
+          target: "/home/${{ secrets.SERVER_USER }}/nifty_bot"
+
+      - name: Inject Secrets (.env) & Restart Bot Service
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          GROWW_API_KEY: ${{ secrets.GROWW_API_KEY }}
+          GROWW_TOTP_SECRET: ${{ secrets.GROWW_TOTP_SECRET }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          WEB_USER: ${{ secrets.WEB_USER }}
+          WEB_PASS: ${{ secrets.WEB_PASS }}
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: GROWW_API_KEY,GROWW_TOTP_SECRET,TG_TOKEN,TG_CHAT_ID,WEB_USER,WEB_PASS
+          script: |
+            cd ~/nifty_bot
+            cat <<EOF > .env
+            GROWW_API_KEY=$GROWW_API_KEY
+            GROWW_TOTP_SECRET=$GROWW_TOTP_SECRET
+            TG_TOKEN=$TG_TOKEN
+            TG_CHAT_ID=$TG_CHAT_ID
+            WEB_USER=$WEB_USER
+            WEB_PASS=$WEB_PASS
+            EOF
+            chmod 600 .env
+            sudo systemctl restart niftybot.service
+            echo "Deployment Complete!"
