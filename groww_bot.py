@@ -318,14 +318,19 @@ def login():
     global groww
     if not cfg["groww_totp_token"] or not cfg["groww_totp_secret"]:
         raise RuntimeError("GROWW_API_KEY (TOTP Token) or GROWW_TOTP_SECRET is empty!")
-    totp_gen = pyotp.TOTP(cfg["groww_totp_secret"])
-    totp_code = totp_gen.now()
-    access_token = GrowwAPI.get_access_token(
-        api_key=cfg["groww_totp_token"],
-        totp=totp_code
-    )
-    groww = GrowwAPI(access_token)
-    log("Groww TOTP Login Successful! Web Monitor running on Port 5000.", alert=True)
+    try:
+        totp_gen = pyotp.TOTP(cfg["groww_totp_secret"])
+        totp_code = totp_gen.now()
+        access_token = GrowwAPI.get_access_token(
+            api_key=cfg["groww_totp_token"],
+            totp=totp_code
+        )
+        groww = GrowwAPI(access_token)
+        mode = "PAPER" if PAPER_MODE else "LIVE"
+        log(f"✅ Groww Connection Successful! [{mode} MODE]\n🌐 Web Monitor active on Port 5000.", alert=True)
+    except Exception as e:
+        detail = getattr(getattr(e, 'response', None), 'text', str(e))
+        raise RuntimeError(f"{e} | Details: {detail}")
 
 def get_scrip_master():
     df = groww.get_all_instruments()
@@ -415,8 +420,7 @@ def run_trade(leg_key, inst, entry, morning_high, trade_no, legs, today):
     BOT_STATE["active_trade"] = f"Order Placed: {inst['symbol']} @ {entry}"
     
     c_today = candles(inst, dt.datetime.combine(today, dt.time(9, 15)), dt.datetime.now())
-    send_chart_snapshot(inst['symbol'], c_today, morning_high, entry, sl, tgt,
-                        caption=f"🟡 Order Placed: {inst['symbol']}\n🔵 Entry: {entry} | 🟢 TGT: {tgt} | 🔴 SL: {sl}")
+    send_chart_snapshot(inst['symbol'], c_today, morning_high, entry, sl, tgt, caption=f"🟡 Order Placed: {inst['symbol']}\n🔵 Entry: {entry} | 🟢 TGT: {tgt} | 🔴 SL: {sl}")
 
     place(inst, 'BUY', 'SL', price=entry + 0.5, trigger=entry)
     filled = False
@@ -468,7 +472,7 @@ def main():
         BOT_STATE["status"] = "Waiting for 9:30 AM"
     except Exception as e:
         BOT_STATE["status"] = f"Login Error: {e}"
-        log(f"Login failed (Web Dashboard still active): {e}", alert=True)
+        log(f"❌ Groww Connection Failed!\nError: {e}\n(Web Dashboard is still active for monitoring)", alert=True)
         while True:
             time.sleep(60)
 
