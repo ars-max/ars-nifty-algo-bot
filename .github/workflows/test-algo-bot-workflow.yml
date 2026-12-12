@@ -36,20 +36,42 @@ jobs:
           
           # Start the bot in the background
           python3 groww_bot.py > bot_run.log 2>&1 &
-          sleep 4
-          
-          # Show startup logs (verifies Groww login & Telegram alert)
+          sleep 5
           cat bot_run.log
           
-          # Expose port 5000 via Cloudflare Quick Tunnel
-          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
-          chmod +x cloudflared
-          ./cloudflared tunnel --url http://localhost:5000 > tunnel.log 2>&1 &
-          sleep 6
+          # Install cloudflared cleanly via official release deb
+          curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i cloudflared.deb
           
-          PREVIEW_URL=$(grep -o 'https://[-a-zA-Z0-9]*\.trycloudflare\.com' tunnel.log | head -n 1)
+          # Start tunnel in background and capture logs
+          cloudflared tunnel --no-autoupdate --url http://127.0.0.1:5000 > tunnel.log 2>&1 &
+          
+          PREVIEW_URL=""
+          for i in {1..20}; do
+            PREVIEW_URL=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' tunnel.log | head -n 1 || true)
+            if [ -n "$PREVIEW_URL" ]; then
+              break
+            fi
+            sleep 3
+          done
+          
+          # Fallback to localhost.run if Cloudflare Quick Tunnel is rate-limited
+          if [ -z "$PREVIEW_URL" ]; then
+            echo "Cloudflare tunnel log output:"
+            cat tunnel.log
+            echo "Switching to fallback tunnel..."
+            ssh -o StrictHostKeyChecking=no -R 80:127.0.0.1:5000 nokey@localhost.run > fallback.log 2>&1 &
+            for i in {1..15}; do
+              PREVIEW_URL=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.lhr\.life' fallback.log | head -n 1 || true)
+              if [ -n "$PREVIEW_URL" ]; then
+                break
+              fi
+              sleep 2
+            done
+          fi
+          
           echo "===================================================="
-          echo "🌐 LIVE TEST LINK (Valid for 3 mins): $PREVIEW_URL"
+          echo "🌐 LIVE TEST LINK (Valid for 5 mins): $PREVIEW_URL"
           echo "👤 Login Username: $WEB_USER"
           echo "===================================================="
           
@@ -57,8 +79,5 @@ jobs:
           echo "- **Preview Link:** [$PREVIEW_URL]($PREVIEW_URL)" >> $GITHUB_STEP_SUMMARY
           echo "- **Username:** \`$WEB_USER\`" >> $GITHUB_STEP_SUMMARY
           
-          # Keep the runner alive for 3 minutes so you can test the UI
-          sleep 180
+          sleep 500
 
-  # Runs ONLY when you add SERVER_IP to your GitHub Secrets later
-  
