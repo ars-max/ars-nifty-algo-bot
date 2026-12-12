@@ -6,9 +6,9 @@ from flask import Flask, render_template_string, jsonify, request, Response
 from growwapi import GrowwAPI
 
 # --- Strategy & Risk Settings ---
-PAPER_MODE = True       # Set to False for live orders after testing
+PAPER_MODE = True       # ലൈവ് ട്രേഡിംഗിന് മാത്രം False ആക്കുക
 LOTS = 1
-LOT_SIZE = 65           # Update to current Nifty lot size (e.g., 75)
+LOT_SIZE = 65           # നിലവിലെ Nifty Lot Size നൽകുക (ഉദാ: 75)
 ITM_OFFSET = 150
 SL_PTS = 15
 TGT_PTS = 15.5
@@ -52,6 +52,8 @@ groww = None
 
 BOT_STATE = {
     "status": "Starting...",
+    "market_closed": False,
+    "market_notice": "",
     "nifty_close": 0,
     "atm": 0,
     "ce_symbol": "-",
@@ -67,7 +69,13 @@ BOT_STATE = {
     "tgt_price": None,
     "trade_history": [],
     "ce_candles": [],
-    "pe_candles": []
+    "pe_candles": [],
+    "portfolio": {
+        "available_cash": "N/A",
+        "holdings": [],
+        "positions": [],
+        "last_updated": "-"
+    }
 }
 
 # --- Password-Protected Flask Web Dashboard ---
@@ -87,24 +95,27 @@ HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Nifty Algo Live Monitor</title>
+    <title>Nifty Algo & Portfolio Monitor</title>
     <meta charset="utf-8">
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
     <style>
         body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; }
         .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; padding-bottom: 15px; }
+        .banner { background: #7f1d1d; border: 1px solid #ef4444; color: #fecaca; padding: 14px 18px; border-radius: 8px; margin-top: 15px; font-weight: bold; display: none; }
         .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-top: 20px; }
         .card { background: #1e293b; padding: 15px; border-radius: 8px; border: 1px solid #334155; }
         .card h3 { margin: 0 0 10px 0; font-size: 14px; color: #94a3b8; }
-        .card .val { font-size: 20px; font-weight: bold; }
+        .card .val { font-size: 19px; font-weight: bold; }
         .green { color: #22c55e; }
         .red { color: #ef4444; }
         .blue { color: #3b82f6; }
+        .amber { color: #f59e0b; }
         .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
-        .chart-box { background: #1e293b; padding: 15px; border-radius: 8px; border: 1px solid #334155; }
-        table { width: 100%; border-collapse: collapse; margin-top: 20px; background: #1e293b; }
-        th, td { padding: 10px; text-align: left; border-bottom: 1px solid #334155; }
-        th { background: #334155; }
+        .chart-box, .section-box { background: #1e293b; padding: 15px; border-radius: 8px; border: 1px solid #334155; margin-top: 20px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; background: #1e293b; }
+        th, td { padding: 10px; text-align: left; border-bottom: 1px solid #334155; font-size: 14px; }
+        th { background: #334155; color: #e2e8f0; }
+        .empty-row { text-align: center; color: #94a3b8; padding: 16px; }
         @media (max-width: 900px) { .cards, .charts { grid-template-columns: 1fr; } }
     </style>
 </head>
@@ -113,6 +124,8 @@ HTML_TEMPLATE = """
         <h2>📈 Nifty 50 Algo Monitor (<span id="status">Loading...</span>)</h2>
         <div>Live Auto-Refresh (5s)</div>
     </div>
+
+    <div id="market-banner" class="banner"></div>
 
     <div class="cards">
         <div class="card">
@@ -128,37 +141,68 @@ HTML_TEMPLATE = """
             <div class="val" style="font-size:15px;" id="levels">No Active Trade</div>
         </div>
         <div class="card">
-            <h3>Position Status</h3>
-            <div class="val" style="font-size:15px;" id="active">None (Trades: 0)</div>
+            <h3>Groww Available Margin</h3>
+            <div class="val blue" id="cash">Loading...</div>
         </div>
     </div>
 
     <div class="charts">
-        <div class="chart-box">
+        <div class="chart-box" style="margin-top:0;">
             <h3 id="ce-title">CE Live Chart</h3>
             <div id="ce-chart"></div>
         </div>
-        <div class="chart-box">
+        <div class="chart-box" style="margin-top:0;">
             <h3 id="pe-title">PE Live Chart</h3>
             <div id="pe-chart"></div>
         </div>
     </div>
 
-    <h3>Completed Trades Today</h3>
-    <table>
-        <thead>
-            <tr><th>#</th><th>Symbol</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Points</th></tr>
-        </thead>
-        <tbody id="trade-table"></tbody>
-    </table>
+    <div class="section-box">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <h3 style="margin:0;">💼 Groww Portfolio & Holdings</h3>
+            <span style="font-size:12px; color:#94a3b8;">Updated: <span id="port-updated">-</span></span>
+        </div>
+        <table>
+            <thead>
+                <tr><th>Symbol</th><th>Qty</th><th>Avg Price</th><th>LTP / Current</th><th>Invested</th><th>Current Val</th><th>PnL</th></tr>
+            </thead>
+            <tbody id="holdings-table">
+                <tr><td colspan="7" class="empty-row">Loading portfolio data...</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="section-box">
+        <h3 style="margin:0;">📊 Groww Open / Day Positions</h3>
+        <table>
+            <thead>
+                <tr><th>Symbol</th><th>Product</th><th>Net Qty</th><th>Buy Avg</th><th>Sell Avg</th><th>Realized / Net PnL</th></tr>
+            </thead>
+            <tbody id="positions-table">
+                <tr><td colspan="6" class="empty-row">No open positions</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="section-box">
+        <h3 style="margin:0;">🤖 Completed Algo Trades Today</h3>
+        <table>
+            <thead>
+                <tr><th>#</th><th>Symbol</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Points</th></tr>
+            </thead>
+            <tbody id="trade-table">
+                <tr><td colspan="6" class="empty-row">No completed algo trades yet</td></tr>
+            </tbody>
+        </table>
+    </div>
 
     <script>
         let ceChart = new ApexCharts(document.querySelector("#ce-chart"), {
-            series: [{ data: [] }], chart: { type: 'candlestick', height: 350, foreColor: '#cbd5e1', animations: { enabled: false } },
+            series: [{ data: [] }], chart: { type: 'candlestick', height: 320, foreColor: '#cbd5e1', animations: { enabled: false } },
             xaxis: { type: 'datetime' }, yaxis: { tooltip: { enabled: true } }
         });
         let peChart = new ApexCharts(document.querySelector("#pe-chart"), {
-            series: [{ data: [] }], chart: { type: 'candlestick', height: 350, foreColor: '#cbd5e1', animations: { enabled: false } },
+            series: [{ data: [] }], chart: { type: 'candlestick', height: 320, foreColor: '#cbd5e1', animations: { enabled: false } },
             xaxis: { type: 'datetime' }, yaxis: { tooltip: { enabled: true } }
         });
         ceChart.render(); peChart.render();
@@ -172,18 +216,9 @@ HTML_TEMPLATE = """
                 });
             }
             if (isActiveLeg && entry) {
-                lines.push({
-                    y: entry, borderColor: '#3b82f6', strokeDashArray: 0,
-                    label: { text: 'ENTRY: ' + entry, style: { background: '#3b82f6', color: '#fff' } }
-                });
-                lines.push({
-                    y: tgt, borderColor: '#22c55e', strokeDashArray: 0,
-                    label: { text: 'TARGET: ' + tgt, style: { background: '#22c55e', color: '#fff' } }
-                });
-                lines.push({
-                    y: sl, borderColor: '#ef4444', strokeDashArray: 0,
-                    label: { text: 'STOP LOSS: ' + sl, style: { background: '#ef4444', color: '#fff' } }
-                });
+                lines.push({ y: entry, borderColor: '#3b82f6', label: { text: 'ENTRY: ' + entry, style: { background: '#3b82f6', color: '#fff' } } });
+                lines.push({ y: tgt, borderColor: '#22c55e', label: { text: 'TARGET: ' + tgt, style: { background: '#22c55e', color: '#fff' } } });
+                lines.push({ y: sl, borderColor: '#ef4444', label: { text: 'STOP LOSS: ' + sl, style: { background: '#ef4444', color: '#fff' } } });
             }
             return { yaxis: lines };
         }
@@ -195,12 +230,19 @@ HTML_TEMPLATE = """
             document.getElementById('status').innerText = data.status;
             document.getElementById('atm').innerText = data.atm;
             document.getElementById('strikes').innerText = `CE: ${data.ce_symbol} | PE: ${data.pe_symbol}`;
-            document.getElementById('active').innerText = `${data.active_trade} (Total: ${data.trades_count})`;
             
+            const banner = document.getElementById('market-banner');
+            if (data.market_closed && data.market_notice) {
+                banner.style.display = 'block';
+                banner.innerText = data.market_notice;
+            } else {
+                banner.style.display = 'none';
+            }
+
             if (data.entry_price) {
                 document.getElementById('levels').innerHTML = `<span class="blue">E: ${data.entry_price}</span> | <span class="green">T: ${data.tgt_price}</span> | <span class="red">SL: ${data.sl_price}</span>`;
             } else {
-                document.getElementById('levels').innerText = "Waiting for Signal...";
+                document.getElementById('levels').innerText = data.market_closed ? "Market Closed (Idle)" : "Waiting for Signal...";
             }
 
             const pnlEl = document.getElementById('pnl');
@@ -213,21 +255,42 @@ HTML_TEMPLATE = """
 
             if(data.ce_candles.length > 0) {
                 ceChart.updateSeries([{ data: data.ce_candles }]);
-                ceChart.updateOptions({
-                    annotations: buildAnnotations(data.ce_high, data.active_leg === 'CE', data.entry_price, data.sl_price, data.tgt_price)
-                });
+                ceChart.updateOptions({ annotations: buildAnnotations(data.ce_high, data.active_leg === 'CE', data.entry_price, data.sl_price, data.tgt_price) });
             }
             if(data.pe_candles.length > 0) {
                 peChart.updateSeries([{ data: data.pe_candles }]);
-                peChart.updateOptions({
-                    annotations: buildAnnotations(data.pe_high, data.active_leg === 'PE', data.entry_price, data.sl_price, data.tgt_price)
-                });
+                peChart.updateOptions({ annotations: buildAnnotations(data.pe_high, data.active_leg === 'PE', data.entry_price, data.sl_price, data.tgt_price) });
+            }
+
+            // Portfolio Update
+            const port = data.portfolio || {};
+            document.getElementById('cash').innerText = port.available_cash || "N/A";
+            document.getElementById('port-updated').innerText = port.last_updated || "-";
+
+            const hBody = document.getElementById('holdings-table');
+            if (port.holdings && port.holdings.length > 0) {
+                hBody.innerHTML = port.holdings.map(h => 
+                    `<tr><td><b>${h.symbol}</b></td><td>${h.qty}</td><td>₹${h.avg}</td><td>₹${h.ltp}</td><td>₹${h.invested}</td><td>₹${h.current}</td><td class="${h.pnl>=0?'green':'red'}">₹${h.pnl}</td></tr>`
+                ).join('');
+            } else {
+                hBody.innerHTML = `<tr><td colspan="7" class="empty-row">No holdings found in Groww account</td></tr>`;
+            }
+
+            const pBody = document.getElementById('positions-table');
+            if (port.positions && port.positions.length > 0) {
+                pBody.innerHTML = port.positions.map(p => 
+                    `<tr><td><b>${p.symbol}</b></td><td>${p.product}</td><td>${p.qty}</td><td>₹${p.buy_avg}</td><td>₹${p.sell_avg}</td><td class="${p.pnl>=0?'green':'red'}">₹${p.pnl}</td></tr>`
+                ).join('');
+            } else {
+                pBody.innerHTML = `<tr><td colspan="6" class="empty-row">No open positions</td></tr>`;
             }
 
             const tbody = document.getElementById('trade-table');
-            tbody.innerHTML = data.trade_history.map(t => 
-                `<tr><td>${t.no}</td><td>${t.symbol}</td><td>${t.entry}</td><td>${t.exit}</td><td>${t.reason}</td><td class="${t.pts>=0?'green':'red'}">${t.pts}</td></tr>`
-            ).join('');
+            if (data.trade_history && data.trade_history.length > 0) {
+                tbody.innerHTML = data.trade_history.map(t => 
+                    `<tr><td>${t.no}</td><td>${t.symbol}</td><td>${t.entry}</td><td>${t.exit}</td><td>${t.reason}</td><td class="${t.pts>=0?'green':'red'}">${t.pts}</td></tr>`
+                ).join('');
+            }
         }
         setInterval(updateDashboard, 5000);
         updateDashboard();
@@ -313,6 +376,72 @@ def send_chart_snapshot(symbol, candle_data, morning_high, entry=None, sl=None, 
     except Exception as e:
         log(f"Chart snapshot error: {e}")
 
+# --- Portfolio & Margin Fetcher (Works Even Off-Hours) ---
+def refresh_portfolio():
+    if not groww:
+        return
+    try:
+        # 1. Available Margin / Cash
+        try:
+            margin_res = groww.get_available_margin_details()
+            if isinstance(margin_res, dict):
+                cash = margin_res.get("clear_cash") or margin_res.get("net_available_margin") or margin_res.get("available_cash")
+                if cash is not None:
+                    BOT_STATE["portfolio"]["available_cash"] = f"₹{float(cash):,.2f}"
+        except Exception:
+            pass
+
+        # 2. Holdings List
+        holdings_out = []
+        try:
+            h_res = groww.get_holdings_for_user()
+            raw_holdings = h_res.get("holdings", []) if isinstance(h_res, dict) else (h_res if isinstance(h_res, list) else [])
+            for item in raw_holdings:
+                qty = float(item.get("quantity", 0))
+                avg = float(item.get("average_price", 0))
+                ltp = float(item.get("ltp") or item.get("close_price") or avg)
+                invested = round(qty * avg, 2)
+                current = round(qty * ltp, 2)
+                pnl = round(current - invested, 2)
+                holdings_out.append({
+                    "symbol": item.get("trading_symbol") or item.get("isin", "UNKNOWN"),
+                    "qty": int(qty) if qty.is_integer() else qty,
+                    "avg": f"{avg:.2f}",
+                    "ltp": f"{ltp:.2f}",
+                    "invested": f"{invested:,.2f}",
+                    "current": f"{current:,.2f}",
+                    "pnl": pnl
+                })
+        except Exception as e:
+            log(f"Holdings fetch note: {e}")
+
+        # 3. Positions List
+        positions_out = []
+        try:
+            p_res = groww.get_positions_for_user()
+            raw_pos = p_res.get("positions", []) if isinstance(p_res, dict) else (p_res if isinstance(p_res, list) else [])
+            for item in raw_pos:
+                qty = float(item.get("net_quantity", item.get("quantity", 0)))
+                buy_avg = float(item.get("net_buy_avg_price", item.get("buy_avg_price", 0)))
+                sell_avg = float(item.get("net_sell_avg_price", item.get("sell_avg_price", 0)))
+                pnl = round(float(item.get("realised_pnl", 0)) + float(item.get("unrealised_pnl", 0)), 2)
+                positions_out.append({
+                    "symbol": item.get("trading_symbol", "UNKNOWN"),
+                    "product": item.get("product", "-"),
+                    "qty": int(qty) if qty.is_integer() else qty,
+                    "buy_avg": f"{buy_avg:.2f}",
+                    "sell_avg": f"{sell_avg:.2f}",
+                    "pnl": pnl
+                })
+        except Exception as e:
+            log(f"Positions fetch note: {e}")
+
+        BOT_STATE["portfolio"]["holdings"] = holdings_out
+        BOT_STATE["portfolio"]["positions"] = positions_out
+        BOT_STATE["portfolio"]["last_updated"] = dt.datetime.now().strftime("%H:%M:%S")
+    except Exception as e:
+        log(f"Portfolio refresh error: {e}")
+
 # --- Groww TOTP Token + TOTP Secret Authentication ---
 def login():
     global groww
@@ -361,7 +490,7 @@ def get_opt(master, expiry, strike, opt_type):
 
 def candles(inst, start_dt, end_dt):
     try:
-        res = groww.get_historical_candle_data(
+        res = groww.get_historical_candles(
             trading_symbol=inst['symbol'], exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
             start_time=start_dt.strftime("%Y-%m-%d %H:%M:%S"), end_time=end_dt.strftime("%Y-%m-%d %H:%M:%S"),
             interval_in_minutes=1
@@ -429,6 +558,7 @@ def run_trade(leg_key, inst, entry, morning_high, trade_no, legs, today):
     while dt.datetime.now().time() < END_TIME:
         time.sleep(60)
         update_dashboard_candles(legs, today)
+        refresh_portfolio()
         now = dt.datetime.now().replace(second=0, microsecond=0)
         c = candles(inst, now - dt.timedelta(minutes=1), now)
         if not c:
@@ -465,10 +595,20 @@ def run_trade(leg_key, inst, entry, morning_high, trade_no, legs, today):
     clear_active_levels()
     return 0.0
 
+def keep_alive_off_hours(status_label, notice_text):
+    BOT_STATE["status"] = status_label
+    BOT_STATE["market_closed"] = True
+    BOT_STATE["market_notice"] = notice_text
+    log(f"ℹ️ {notice_text}", alert=True)
+    while True:
+        refresh_portfolio()
+        time.sleep(60)
+
 def main():
     threading.Thread(target=start_web_server, daemon=True).start()
     try:
         login()
+        refresh_portfolio()
         BOT_STATE["status"] = "Waiting for 9:30 AM"
     except Exception as e:
         BOT_STATE["status"] = f"Login Error: {e}"
@@ -476,8 +616,25 @@ def main():
         while True:
             time.sleep(60)
 
-    master = get_scrip_master()
     today = dt.date.today()
+    now_time = dt.datetime.now().time()
+
+    # Check Weekend (Saturday=5, Sunday=6)
+    if today.weekday() >= 5:
+        day_name = today.strftime("%A")
+        keep_alive_off_hours(
+            f"Market Closed ({day_name})",
+            f"ഇന്ന് മാർക്കറ്റ് ക്ലോസ്ഡ് ആണ് ({day_name} - Weekend). ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; പോർട്ട്‌ഫോളിയോ വിവരങ്ങൾ താഴെ കാണാവുന്നതാണ്."
+        )
+
+    # Check After Market Hours (> 3:00 PM)
+    if now_time >= END_TIME:
+        keep_alive_off_hours(
+            "Market Hours Completed (Closed)",
+            "ഇന്നത്തെ മാർക്കറ്റ് സമയം (3:00 PM) കഴിഞ്ഞിരിക്കുന്നു. ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; പോർട്ട്‌ഫോളിയോ വിവരങ്ങൾ താഴെ കാണാവുന്നതാണ്."
+        )
+
+    master = get_scrip_master()
     
     while dt.datetime.now().time() < dt.time(9, 30, 5):
         time.sleep(1)
@@ -485,6 +642,14 @@ def main():
     nifty = {'symbol': 'NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
     t0 = dt.datetime.combine(today, STRIKE_TIME)
     idx = candles(nifty, t0, t0 + dt.timedelta(minutes=1))
+    
+    # Check NSE Trading Holiday (No 9:28 AM candle on a weekday)
+    if not idx:
+        keep_alive_off_hours(
+            "Market Holiday (NSE Closed)",
+            "ഇന്ന് മാർക്കറ്റ് അവധിയാണ് (NSE Trading Holiday). ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; പോർട്ട്‌ഫോളിയോ വിവരങ്ങൾ താഴെ കാണാവുന്നതാണ്."
+        )
+
     close = idx[0][4]
     atm = round(close / 50) * 50
     ce_strike, pe_strike = atm - ITM_OFFSET, atm + ITM_OFFSET
@@ -536,6 +701,7 @@ def main():
             continue
         last_min = now
         update_dashboard_candles(legs, today)
+        refresh_portfolio()
         
         for k, leg in legs.items():
             c = candles(leg, now - dt.timedelta(minutes=1), now)
@@ -559,10 +725,14 @@ def main():
                     reentry_leg, reentry_price = k, entry
                 break
 
-    BOT_STATE["status"] = "Market Closed (3:00 PM)"
     csv_file = os.path.join(BASE_DIR, f"trades_{today}.csv")
     if os.path.exists(csv_file):
         send_tg_doc(csv_file, caption=f"📊 Trading Report ({today}) | Net PnL: {pnl:+.2f} pts")
+
+    keep_alive_off_hours(
+        "Market Closed (3:00 PM)",
+        "ഇന്നത്തെ മാർക്കറ്റ് സമയം പൂർത്തിയായിരിക്കുന്നു (3:00 PM). ട്രേഡിംഗ് അവസാനിച്ചു; പോർട്ട്‌ഫോളിയോ വിവരങ്ങൾ താഴെ കാണാവുന്നതാണ്."
+    )
 
 if __name__ == "__main__":
     main()
