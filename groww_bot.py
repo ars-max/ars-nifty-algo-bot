@@ -134,7 +134,7 @@ HTML_TEMPLATE = """
         <div class="flex flex-wrap items-center gap-3">
             <div class="flex items-center gap-2.5">
                 <span class="h-3 w-3 rounded-full bg-emerald-400 animate-pulse" id="status-dot"></span>
-                <h1 class="text-lg font-bold tracking-tight text-white">NIFTY 50 ALGO TERMINAL</h1>
+                <h1 class="text-lg font-bold tracking-tight text-white">A-R-S NIFTY 50 ALGO TERMINAL</h1>
             </div>
             <span id="mode-badge" class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">PAPER MODE</span>
             <span id="status-text" class="text-xs font-medium px-2.5 py-1 rounded-md bg-slate-800 text-slate-300 border border-slate-700">Initializing...</span>
