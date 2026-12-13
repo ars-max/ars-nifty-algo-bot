@@ -6,12 +6,12 @@ from flask import Flask, render_template_string, jsonify, request, Response
 from growwapi import GrowwAPI
 
 # --- Strategy & Risk Settings ---
-PAPER_MODE = True       # ലൈവ് ട്രേഡിംഗിന് മാത്രം False ആക്കുക
+PAPER_MODE = True       # Set to False for live orders after testing
 LOTS = 1
-LOT_SIZE = 65           # നിലവിലെ Nifty Lot Size നൽകുക (ഉദാ: 75)
+LOT_SIZE = 65           # Update to current Nifty lot size (e.g., 75)
 ITM_OFFSET = 150
-SL_PTS = 15.0           # എല്ലാ എൻട്രിക്കും 15 പോയിന്റ് Stop Loss
-TGT_PTS = 16.0          # എല്ലാ എൻട്രിക്കും 16 പോയിന്റ് Target
+SL_PTS = 15.0           # 15-point Stop Loss for every entry
+TGT_PTS = 16.0          # 16-point Target for every entry
 DAY_MAX_LOSS = -45.0
 DAY_MAX_PROFIT = 45.0
 SIDEWAYS_PROFIT = 16.0
@@ -24,6 +24,7 @@ END_TIME = dt.time(15, 0)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def extract_base32_secret(raw_secret):
+    """Extracts clean Base32 secret even if full otpauth:// QR URI or spaces are pasted."""
     if not raw_secret:
         return ""
     val = raw_secret.strip()
@@ -112,14 +113,14 @@ def require_login():
         return Response(
             'Access Denied! Please enter valid Username and Password.',
             401,
-            {'WWW-Authenticate': 'Basic realm="Nifty Algo Terminal Login"'}
+            {'WWW-Authenticate': 'Basic realm="A-R-S Nifty 50 Algo Terminal Login"'}
         )
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
-    <title>A-R-S Nifty 50 Algo Terminal</title>
+    <title>A-R-S NIFTY 50 ALGO TERMINAL</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <script src="https://cdn.tailwindcss.com"></script>
@@ -793,12 +794,6 @@ def send_chart_snapshot(symbol, candle_data, h_val, entry=None, sl=None, tgt=Non
 
 # --- Strategy Zone & Entry Calculator (H, M = H-12, L = H-24) ---
 def determine_zone_entry(close_price, h_val, m_val, l_val):
-    """
-    Returns (zone_name, entry_price) based on where the 1-min candle closes:
-      - Above H (High Zone)         -> Entry = H + 6   (e.g., 312 + 6 = 318)
-      - Between M and H (Med Zone)  -> Entry = M + 12  (e.g., 300 + 12 = 312)
-      - At or below M (Low Zone)    -> Entry = L + 18  (e.g., 288 + 18 = 306)
-    """
     if close_price > h_val:
         return "HIGH ZONE (H+6)", round(h_val + 6.0, 1)
     elif close_price > m_val:
@@ -821,8 +816,8 @@ def refresh_market_telemetry():
                 BOT_STATE["nifty_change_pct"] = float(q_nifty.get("day_change_perc", 0))
                 BOT_STATE["nifty_high"] = float(ohlc.get("high", ltp))
                 BOT_STATE["nifty_low"] = float(ohlc.get("low", ltp))
-    except Exception:
-        pass
+    except Exception as e:
+        log(f"Nifty quote note: {e}")
 
     try:
         q_vix = groww.get_quote(exchange=groww.EXCHANGE_NSE, segment=groww.SEGMENT_CASH, trading_symbol="INDIAVIX")
@@ -946,7 +941,7 @@ def login():
         )
         groww = GrowwAPI(access_token)
         mode = "PAPER" if PAPER_MODE else "LIVE"
-        log(f"✅ Groww Connection Successful! [{mode} MODE]\n🌐 Web Terminal active on Port 5000.", alert=True)
+        log(f"✅ Groww Connection Successful! [{mode} MODE]\n🌐 A-R-S NIFTY 50 ALGO TERMINAL active on Port 5000.", alert=True)
     except Exception as e:
         detail = getattr(getattr(e, 'response', None), 'text', str(e))
         raise RuntimeError(f"{e} | Details: {detail}")
@@ -975,24 +970,46 @@ def get_opt(master, expiry, strike, opt_type):
         if (item.get('segment') == 'FNO' and item.get('underlying_symbol') == 'NIFTY' and
             str(item.get('expiry_date', '')).startswith(exp_str) and item.get('instrument_type') == opt_type):
             if abs(float(item.get('strike_price', 0)) - strike) < 1:
-                return {'symbol': item['trading_symbol'], 'exch': 'NSE', 'segment': 'FNO'}
+                return {
+                    'symbol': item['trading_symbol'],
+                    'groww_symbol': item.get('groww_symbol', ''),
+                    'exch': 'NSE',
+                    'segment': 'FNO'
+                }
     return None
 
 def candles(inst, start_dt, end_dt):
+    s_str = start_dt.strftime("%Y-%m-%d %H:%M:%S")
+    e_str = end_dt.strftime("%Y-%m-%d %H:%M:%S")
+    res = None
     try:
-        res = groww.get_historical_candles(
-            trading_symbol=inst['symbol'], exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
-            start_time=start_dt.strftime("%Y-%m-%d %H:%M:%S"), end_time=end_dt.strftime("%Y-%m-%d %H:%M:%S"),
-            interval_in_minutes=1
-        )
-        out = []
-        if res and 'candles' in res:
-            for r in res['candles']:
-                t = dt.datetime.fromtimestamp(r[0]) if isinstance(r[0], (int, float)) else dt.datetime.fromisoformat(str(r[0])[:19])
-                out.append((t, float(r[1]), float(r[2]), float(r[3]), float(r[4])))
-        return out
-    except Exception:
-        return []
+        if hasattr(groww, "get_historical_candles") and inst.get("groww_symbol"):
+            res = groww.get_historical_candles(
+                exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
+                groww_symbol=inst['groww_symbol'], start_time=s_str, end_time=e_str,
+                candle_interval="1minute"
+            )
+        else:
+            res = groww.get_historical_candle_data(
+                trading_symbol=inst['symbol'], exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
+                start_time=s_str, end_time=e_str, interval_in_minutes=1
+            )
+    except Exception as e1:
+        try:
+            res = groww.get_historical_candle_data(
+                trading_symbol=inst['symbol'], exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
+                start_time=s_str, end_time=e_str, interval_in_minutes=1
+            )
+        except Exception as e2:
+            log(f"Candle fetch error ({inst['symbol']}): {e1} | {e2}")
+            return []
+
+    out = []
+    if res and 'candles' in res:
+        for r in res['candles']:
+            t = dt.datetime.fromtimestamp(r[0]) if isinstance(r[0], (int, float)) else dt.datetime.fromisoformat(str(r[0])[:19])
+            out.append((t, float(r[1]), float(r[2]), float(r[3]), float(r[4])))
+    return out
 
 def update_dashboard_candles(legs, session_date, end_dt=None):
     start_day = dt.datetime.combine(session_date, dt.time(9, 15))
@@ -1017,7 +1034,7 @@ def update_dashboard_candles(legs, session_date, end_dt=None):
 def load_last_session_preview():
     try:
         log("🔄 Loading last trading session candles & H/M/L levels for preview...")
-        nifty = {'symbol': 'NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
+        nifty = {'symbol': 'NIFTY', 'groww_symbol': 'NSE-NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
         last_session = None
         close_928 = 0.0
 
@@ -1035,6 +1052,7 @@ def load_last_session_preview():
                 break
 
         if not last_session:
+            log("⚠️ No recent session candles returned by Groww API for preview.")
             return
 
         master = get_scrip_master()
@@ -1218,7 +1236,7 @@ def main():
         refresh_market_telemetry()
         time.sleep(5)
 
-    nifty = {'symbol': 'NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
+    nifty = {'symbol': 'NIFTY', 'groww_symbol': 'NSE-NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
     t0 = dt.datetime.combine(today, STRIKE_TIME)
     idx = candles(nifty, t0, t0 + dt.timedelta(minutes=1))
     
@@ -1306,7 +1324,6 @@ def main():
             
             zone_name, entry = determine_zone_entry(cl, h_val, m_val, l_val)
             if trades > 0 and cl <= h_val:
-                # Subsequent trades only trigger on High Zone breakout unless re-entry
                 continue
 
             if entry is not None:
