@@ -11,7 +11,7 @@ LOTS = 1
 LOT_SIZE = 65           # Update to current Nifty lot size (e.g., 75)
 ITM_OFFSET = 150
 SL_PTS = 15
-TGT_PTS = 16
+TGT_PTS = 15.5
 DAY_MAX_LOSS = -45
 DAY_MAX_PROFIT = 45
 SIDEWAYS_PROFIT = 15
@@ -57,6 +57,7 @@ BOT_STATE = {
     "force_exit": False,
     "market_closed": False,
     "market_notice": "",
+    "preview_date": "",
     "nifty_spot": 0.0,
     "nifty_change": 0.0,
     "nifty_change_pct": 0.0,
@@ -90,7 +91,7 @@ BOT_STATE = {
     "pe_candles": [],
     "recent_logs": [],
     "portfolio": {
-        "available_cash": "N/A",
+        "available_cash": "₹0.00",
         "holdings": [],
         "positions": [],
         "last_updated": "-"
@@ -114,7 +115,7 @@ HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
-    <title>Nifty 50 Algo Terminal</title>
+    <title>A-R-S Nifty 50 Algo Terminal</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <script src="https://cdn.tailwindcss.com"></script>
@@ -181,10 +182,13 @@ HTML_TEMPLATE = """
     </header>
 
     <!-- Market Closure / Off-Hours Banner -->
-    <div id="market-banner" class="hidden mt-4 rounded-xl bg-rose-950/80 border border-rose-500/50 px-4 py-3 text-sm font-medium text-rose-200 flex items-center justify-between gap-3">
+    <div id="market-banner" class="hidden mt-4 rounded-xl bg-rose-950/80 border border-rose-500/50 px-4 py-3 text-sm font-medium text-rose-200 flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-3">
             <span class="text-lg">⚠️</span>
-            <span id="market-notice-text"></span>
+            <div>
+                <span id="market-notice-text"></span>
+                <span id="preview-date-badge" class="hidden ml-2 px-2 py-0.5 text-xs font-semibold rounded bg-amber-500/20 text-amber-300 border border-amber-500/40"></span>
+            </div>
         </div>
         <button onclick="openPortfolioDrawer()" class="shrink-0 px-3 py-1 text-xs font-semibold rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 border border-rose-400/40 transition">
             View Portfolio →
@@ -247,7 +251,7 @@ HTML_TEMPLATE = """
                 <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Groww Available Margin</span>
                 <span class="text-[11px] text-slate-500" id="port-updated">-</span>
             </div>
-            <div id="cash-val" class="text-2xl font-bold mono mt-2 text-sky-400">Loading...</div>
+            <div id="cash-val" class="text-2xl font-bold mono mt-2 text-sky-400">₹0.00</div>
             <div class="text-xs text-slate-400 mt-1">Lot Config: <span class="mono text-slate-200" id="lot-info">1 Lot (65 Qty)</span></div>
         </div>
     </section>
@@ -291,7 +295,7 @@ HTML_TEMPLATE = """
         </div>
     </section>
 
-    <!-- Bottom Tabbed Section: Algo Trades & Live System Logs (Holdings Hidden Until Drawer Opened) -->
+    <!-- Bottom Tabbed Section: Algo Trades & Live System Logs -->
     <section class="glass rounded-xl p-4 mt-4">
         <div class="flex flex-wrap gap-2 border-b border-slate-800 pb-3 mb-3">
             <button onclick="switchTab('trades')" id="tab-trades" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-sky-600 text-white">
@@ -348,7 +352,7 @@ HTML_TEMPLATE = """
             <div class="grid grid-cols-2 gap-3">
                 <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
                     <div class="text-[11px] uppercase tracking-wider text-slate-400">Available Margin / Cash</div>
-                    <div id="drawer-cash-val" class="text-lg font-bold mono text-sky-400 mt-1">N/A</div>
+                    <div id="drawer-cash-val" class="text-lg font-bold mono text-sky-400 mt-1">₹0.00</div>
                 </div>
                 <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
                     <div class="text-[11px] uppercase tracking-wider text-slate-400">Total Holdings PnL</div>
@@ -400,7 +404,6 @@ HTML_TEMPLATE = """
     </aside>
 
     <script>
-        // --- Portfolio Slide-Over Drawer Controls ---
         function openPortfolioDrawer() {
             document.getElementById('portfolio-backdrop').classList.remove('hidden');
             document.getElementById('portfolio-drawer').classList.remove('translate-x-full');
@@ -417,7 +420,6 @@ HTML_TEMPLATE = """
             if (e.key === 'Escape') closePortfolioDrawer();
         });
 
-        // --- Audio Alert Helper (Web Audio API Chime) ---
         let audioEnabled = false;
         let lastTradeCount = 0;
         let lastActiveState = "None";
@@ -449,7 +451,6 @@ HTML_TEMPLATE = """
             } catch (e) {}
         }
 
-        // --- Tab Switching ---
         function switchTab(tab) {
             ['trades', 'logs'].forEach(t => {
                 document.getElementById('panel-' + t).classList.toggle('hidden', t !== tab);
@@ -460,7 +461,6 @@ HTML_TEMPLATE = """
             });
         }
 
-        // --- Emergency Controls ---
         async function sendControl(action) {
             await fetch('/api/control', {
                 method: 'POST',
@@ -476,7 +476,6 @@ HTML_TEMPLATE = """
             }
         }
 
-        // --- TradingView Lightweight Charts Setup ---
         function createTVChart(containerId) {
             const container = document.getElementById(containerId);
             const chart = LightweightCharts.createChart(container, {
@@ -518,13 +517,11 @@ HTML_TEMPLATE = """
             }
         }
 
-        // --- Live State Polling ---
         async function updateDashboard() {
             try {
                 const res = await fetch('/api/state');
                 const d = await res.json();
 
-                // Header Badges & Status
                 document.getElementById('status-text').innerText = d.status;
                 const modeBadge = document.getElementById('mode-badge');
                 if (d.paper_mode) {
@@ -538,16 +535,19 @@ HTML_TEMPLATE = """
                 const pauseBtn = document.getElementById('pause-btn');
                 pauseBtn.innerText = d.paused ? '▶ Resume Entries' : '⏸ Pause Entries';
 
-                // Market Closure Banner
                 const banner = document.getElementById('market-banner');
                 if (d.market_closed && d.market_notice) {
                     banner.classList.remove('hidden');
                     document.getElementById('market-notice-text').innerText = d.market_notice;
+                    const pBadge = document.getElementById('preview-date-badge');
+                    if (d.preview_date) {
+                        pBadge.classList.remove('hidden');
+                        pBadge.innerText = `Showing Last Session: ${d.preview_date}`;
+                    }
                 } else {
                     banner.classList.add('hidden');
                 }
 
-                // Nifty 50 Spot & VIX
                 document.getElementById('nifty-spot').innerText = d.nifty_spot > 0 ? d.nifty_spot.toLocaleString('en-IN', {minimumFractionDigits: 2}) : '--';
                 const nChgEl = document.getElementById('nifty-chg');
                 if (d.nifty_spot > 0) {
@@ -564,20 +564,17 @@ HTML_TEMPLATE = """
                     document.getElementById('vix-chg').innerText = `(${vs}${d.vix_change_pct.toFixed(2)}%)`;
                 }
 
-                // Sound triggers on trade events
                 if (d.active_trade !== lastActiveState && d.active_trade !== "None") playChime(780, 0.25);
                 if (d.trades_count > lastTradeCount) playChime(540, 0.35);
                 lastActiveState = d.active_trade;
                 lastTradeCount = d.trades_count;
 
-                // KPI 1: PnL
                 document.getElementById('trades-count').innerText = d.trades_count;
                 const pnlEl = document.getElementById('pnl-val');
                 const rupees = (d.pnl * (d.lot_size || 65)).toFixed(0);
                 pnlEl.innerText = `${d.pnl >= 0 ? '+' : ''}${d.pnl.toFixed(2)} pts (₹${rupees})`;
                 pnlEl.className = 'text-2xl font-bold mono mt-2 ' + (d.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400');
 
-                // KPI 2: Risk-Reward Bar
                 const bar = document.getElementById('rr-bar');
                 if (d.entry_price && d.sl_price && d.tgt_price) {
                     document.getElementById('active-leg-badge').innerText = `${d.active_leg} ACTIVE`;
@@ -596,7 +593,7 @@ HTML_TEMPLATE = """
                 } else {
                     document.getElementById('active-leg-badge').innerText = 'IDLE';
                     document.getElementById('active-leg-badge').className = 'text-xs font-bold mono text-slate-400';
-                    document.getElementById('rr-levels').innerText = d.market_closed ? 'Market Closed' : 'Waiting for breakout signal...';
+                    document.getElementById('rr-levels').innerText = d.market_closed ? 'Market Closed (Preview Mode)' : 'Waiting for breakout signal...';
                     document.getElementById('rr-sl-lbl').innerText = 'SL: --';
                     document.getElementById('rr-ent-lbl').innerText = 'ENTRY: --';
                     document.getElementById('rr-tgt-lbl').innerText = 'TGT: --';
@@ -604,7 +601,6 @@ HTML_TEMPLATE = """
                     bar.className = 'h-full bg-slate-700';
                 }
 
-                // KPI 3: Strikes & Breakout Distance
                 document.getElementById('atm-val').innerText = d.atm || '-';
                 document.getElementById('exp-val').innerText = d.expiry || '-';
                 document.getElementById('ce-sym-short').innerText = d.ce_symbol;
@@ -618,18 +614,16 @@ HTML_TEMPLATE = """
                     document.getElementById('pe-dist').innerText = peGap > 0 ? `${peGap} pts below High` : `ABOVE HIGH (+${Math.abs(peGap)})`;
                 }
 
-                // KPI 4 & Drawer Portfolio Data
                 const port = d.portfolio || {};
                 const holdingsList = port.holdings || [];
                 const positionsList = port.positions || [];
 
-                document.getElementById('cash-val').innerText = port.available_cash || 'N/A';
+                document.getElementById('cash-val').innerText = port.available_cash || '₹0.00';
                 document.getElementById('port-updated').innerText = port.last_updated || '-';
                 document.getElementById('lot-info').innerText = `${d.lots} Lot (${d.lots * d.lot_size} Qty)`;
 
-                // Drawer Badges & Summaries
                 document.getElementById('holdings-count-badge').innerText = holdingsList.length;
-                document.getElementById('drawer-cash-val').innerText = port.available_cash || 'N/A';
+                document.getElementById('drawer-cash-val').innerText = port.available_cash || '₹0.00';
                 document.getElementById('drawer-port-updated').innerText = port.last_updated || '-';
 
                 const totalHoldingsPnl = holdingsList.reduce((acc, item) => acc + (parseFloat(item.pnl) || 0), 0);
@@ -637,7 +631,6 @@ HTML_TEMPLATE = """
                 dPnlEl.innerText = `${totalHoldingsPnl >= 0 ? '+' : ''}₹${totalHoldingsPnl.toLocaleString('en-IN', {minimumFractionDigits: 2})}`;
                 dPnlEl.className = 'text-lg font-bold mono mt-1 ' + (totalHoldingsPnl >= 0 ? 'text-emerald-400' : 'text-rose-400');
 
-                // Chart Headers & Greeks
                 document.getElementById('ce-title').innerText = d.ce_symbol;
                 document.getElementById('ce-ltp').innerText = d.ce_ltp || '-';
                 document.getElementById('ce-high').innerText = d.ce_high || '-';
@@ -652,7 +645,6 @@ HTML_TEMPLATE = """
                 document.getElementById('pe-iv').innerText = d.pe_greeks?.iv ?? '-';
                 document.getElementById('pe-oi').innerText = d.pe_greeks?.oi ?? '-';
 
-                // Update TradingView Candles
                 if (d.ce_candles && d.ce_candles.length > 0) {
                     ceTV.series.setData(d.ce_candles);
                     syncChartLines(ceTV, d.ce_high, d.active_leg === 'CE', d.entry_price, d.sl_price, d.tgt_price);
@@ -662,7 +654,6 @@ HTML_TEMPLATE = """
                     syncChartLines(peTV, d.pe_high, d.active_leg === 'PE', d.entry_price, d.sl_price, d.tgt_price);
                 }
 
-                // Tables: Trades, Drawer Holdings, Drawer Positions, Logs
                 if (d.trade_history && d.trade_history.length > 0) {
                     document.getElementById('trade-table').innerHTML = d.trade_history.map(t =>
                         `<tr><td class="py-2 px-3">${t.no}</td><td class="py-2 px-3 font-semibold">${t.symbol}</td><td class="py-2 px-3">${t.entry}</td><td class="py-2 px-3">${t.exit}</td><td class="py-2 px-3">${t.reason}</td><td class="py-2 px-3 font-bold ${t.pts>=0?'text-emerald-400':'text-rose-400'}">${t.pts >= 0 ? '+' : ''}${t.pts}</td></tr>`
@@ -817,7 +808,6 @@ def refresh_market_telemetry():
     except Exception:
         pass
 
-    # Option Chain Greeks & OI for selected strikes
     if BOT_STATE["expiry"] != "-" and (BOT_STATE["ce_strike"] or BOT_STATE["pe_strike"]):
         try:
             oc = groww.get_option_chain(exchange=groww.EXCHANGE_NSE, underlying="NIFTY", expiry_date=BOT_STATE["expiry"])
@@ -853,7 +843,15 @@ def refresh_portfolio():
         try:
             margin_res = groww.get_available_margin_details()
             if isinstance(margin_res, dict):
-                cash = margin_res.get("clear_cash") or margin_res.get("net_available_margin") or margin_res.get("available_cash")
+                cash = (
+                    margin_res.get("clear_cash")
+                    if margin_res.get("clear_cash") is not None else
+                    margin_res.get("net_available_margin")
+                    if margin_res.get("net_available_margin") is not None else
+                    margin_res.get("available_cash")
+                )
+                if cash is None and isinstance(margin_res.get("fno_margin_details"), dict):
+                    cash = margin_res["fno_margin_details"].get("net_available_margin")
                 if cash is not None:
                     BOT_STATE["portfolio"]["available_cash"] = f"₹{float(cash):,.2f}"
         except Exception:
@@ -931,18 +929,18 @@ def get_scrip_master():
     df = groww.get_all_instruments()
     return df.to_dict('records')
 
-def pick_expiry(master, today):
+def pick_expiry(master, ref_date):
     expiries = set()
     for item in master:
         if item.get('exchange') == 'NSE' and item.get('segment') == 'FNO' and item.get('underlying_symbol') == 'NIFTY':
             try:
                 exp = dt.datetime.strptime(str(item['expiry_date'])[:10], '%Y-%m-%d').date()
-                if exp >= today:
+                if exp >= ref_date:
                     expiries.add(exp)
             except Exception:
                 pass
     sorted_exp = sorted(list(expiries))
-    is_expiry_day = (sorted_exp[0] == today)
+    is_expiry_day = (sorted_exp[0] == ref_date)
     return (sorted_exp[1] if is_expiry_day else sorted_exp[0]), is_expiry_day
 
 def get_opt(master, expiry, strike, opt_type):
@@ -970,12 +968,14 @@ def candles(inst, start_dt, end_dt):
     except Exception:
         return []
 
-def update_dashboard_candles(legs, today):
-    start_day = dt.datetime.combine(today, dt.time(9, 15))
-    now = dt.datetime.now()
+def update_dashboard_candles(legs, session_date, end_dt=None):
+    start_day = dt.datetime.combine(session_date, dt.time(9, 15))
+    end_day = end_dt or dt.datetime.now()
     ist_offset = 19800
     for k, leg in legs.items():
-        c_list = candles(leg, start_day, now)
+        if not leg:
+            continue
+        c_list = candles(leg, start_day, end_day)
         formatted = [
             {"time": int(x[0].timestamp()) + ist_offset, "open": x[1], "high": x[2], "low": x[3], "close": x[4]}
             for x in c_list
@@ -986,6 +986,61 @@ def update_dashboard_candles(legs, today):
         else:
             BOT_STATE["pe_candles"] = formatted
             if c_list: BOT_STATE["pe_ltp"] = c_list[-1][4]
+
+# --- Off-Hours / Weekend Fallback: Load Most Recent Trading Session Charts ---
+def load_last_session_preview():
+    try:
+        log("🔄 Loading last trading session candles for dashboard preview...")
+        nifty = {'symbol': 'NIFTY', 'exch': 'NSE', 'segment': 'CASH'}
+        last_session = None
+        close_928 = 0.0
+
+        for days_back in range(0, 7):
+            candidate = dt.date.today() - dt.timedelta(days=days_back)
+            if candidate.weekday() >= 5:
+                continue
+            if days_back == 0 and dt.datetime.now().time() < dt.time(9, 30):
+                continue
+            t0 = dt.datetime.combine(candidate, STRIKE_TIME)
+            idx = candles(nifty, t0, t0 + dt.timedelta(minutes=1))
+            if idx:
+                last_session = candidate
+                close_928 = idx[0][4]
+                break
+
+        if not last_session:
+            return
+
+        master = get_scrip_master()
+        atm = round(close_928 / 50) * 50
+        ce_strike, pe_strike = atm - ITM_OFFSET, atm + ITM_OFFSET
+        expiry, _ = pick_expiry(master, last_session)
+        legs = {'CE': get_opt(master, expiry, ce_strike, 'CE'), 'PE': get_opt(master, expiry, pe_strike, 'PE')}
+
+        BOT_STATE["preview_date"] = last_session.strftime('%Y-%m-%d (%a)')
+        BOT_STATE["nifty_close_928"] = close_928
+        BOT_STATE["atm"] = atm
+        BOT_STATE["expiry"] = expiry.strftime('%Y-%m-%d')
+        BOT_STATE["ce_strike"] = ce_strike
+        BOT_STATE["pe_strike"] = pe_strike
+        if legs['CE']: BOT_STATE["ce_symbol"] = legs['CE']['symbol']
+        if legs['PE']: BOT_STATE["pe_symbol"] = legs['PE']['symbol']
+
+        for k, leg in legs.items():
+            if not leg:
+                continue
+            c = candles(leg, dt.datetime.combine(last_session, START_RANGE), dt.datetime.combine(last_session, END_RANGE) + dt.timedelta(minutes=1))
+            if c:
+                hi_val = max(x[2] for x in c)
+                if k == 'CE': BOT_STATE["ce_high"] = hi_val
+                else: BOT_STATE["pe_high"] = hi_val
+
+        session_end = dt.datetime.combine(last_session, dt.time(15, 30))
+        update_dashboard_candles(legs, last_session, end_dt=session_end)
+        refresh_market_telemetry()
+        log(f"✅ Loaded preview charts from last session ({BOT_STATE['preview_date']}) | ATM: {atm}")
+    except Exception as e:
+        log(f"Last session preview note: {e}")
 
 def place(inst, side, otype, price=0.0, trigger=None):
     if PAPER_MODE:
@@ -1088,6 +1143,7 @@ def keep_alive_off_hours(status_label, notice_text):
     BOT_STATE["market_closed"] = True
     BOT_STATE["market_notice"] = notice_text
     log(f"ℹ️ {notice_text}", alert=True)
+    load_last_session_preview()
     while True:
         refresh_market_telemetry()
         refresh_portfolio()
@@ -1114,7 +1170,7 @@ def main():
         day_name = today.strftime("%A")
         keep_alive_off_hours(
             f"Market Closed ({day_name})",
-            f"ഇന്ന് മാർക്കറ്റ് ക്ലോസ്ഡ് ആണ് ({day_name} - Weekend). ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; പോർട്ട്‌ഫോളിയോ കാണാൻ മുകളിലുള്ള 'Portfolio' ബട്ടൺ ക്ലിക്ക് ചെയ്യുക."
+            f"ഇന്ന് മാർക്കറ്റ് ക്ലോസ്ഡ് ആണ് ({day_name} - Weekend). ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; അവസാന സെഷൻ ചാർട്ടുകളും പോർട്ട്‌ഫോളിയോയും താഴെ കാണാവുന്നതാണ്."
         )
 
     # After-Hours Check
@@ -1137,7 +1193,7 @@ def main():
     if not idx:
         keep_alive_off_hours(
             "Market Holiday (NSE Closed)",
-            "ഇന്ന് മാർക്കറ്റ് അവധിയാണ് (NSE Trading Holiday). ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; പോർട്ട്‌ഫോളിയോ കാണാൻ മുകളിലുള്ള 'Portfolio' ബട്ടൺ ക്ലിക്ക് ചെയ്യുക."
+            "ഇന്ന് മാർക്കറ്റ് അവധിയാണ് (NSE Trading Holiday). ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; അവസാന സെഷൻ ചാർട്ടുകളും പോർട്ട്‌ഫോളിയോയും താഴെ കാണാവുന്നതാണ്."
         )
 
     close = idx[0][4]
