@@ -186,7 +186,7 @@ HTML_TEMPLATE = """
         </div>
     </header>
 
-    <!-- Market Closure / Off-Hours Banner -->
+    <!-- Market Closure / API Alert Banner -->
     <div id="market-banner" class="hidden mt-4 rounded-xl bg-rose-950/80 border border-rose-500/50 px-4 py-3 text-sm font-medium text-rose-200 flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-3">
             <span class="text-lg">⚠️</span>
@@ -555,6 +555,8 @@ HTML_TEMPLATE = """
                     if (d.preview_date) {
                         pBadge.classList.remove('hidden');
                         pBadge.innerText = `Showing Last Session: ${d.preview_date}`;
+                    } else {
+                        pBadge.classList.add('hidden');
                     }
                 } else {
                     banner.classList.add('hidden');
@@ -605,7 +607,7 @@ HTML_TEMPLATE = """
                 } else {
                     document.getElementById('active-leg-badge').innerText = 'IDLE';
                     document.getElementById('active-leg-badge').className = 'text-xs font-bold mono text-slate-400';
-                    document.getElementById('rr-levels').innerText = d.market_closed ? 'Market Closed (Preview Mode)' : 'Waiting for H / M / L zone signal...';
+                    document.getElementById('rr-levels').innerText = d.market_closed ? 'Idle / Standby' : 'Waiting for H / M / L zone signal...';
                     document.getElementById('rr-sl-lbl').innerText = 'SL: --';
                     document.getElementById('rr-ent-lbl').innerText = 'ENTRY: --';
                     document.getElementById('rr-tgt-lbl').innerText = 'TGT: --';
@@ -985,30 +987,44 @@ def candles(inst, start_dt, end_dt):
     try:
         if hasattr(groww, "get_historical_candles") and inst.get("groww_symbol"):
             res = groww.get_historical_candles(
-                exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
-                groww_symbol=inst['groww_symbol'], start_time=s_str, end_time=e_str,
+                exchange=inst['exch'],
+                segment=inst.get('segment', 'FNO'),
+                groww_symbol=inst['groww_symbol'],
+                start_time=s_str,
+                end_time=e_str,
                 candle_interval="1minute"
             )
         else:
             res = groww.get_historical_candle_data(
-                trading_symbol=inst['symbol'], exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
-                start_time=s_str, end_time=e_str, interval_in_minutes=1
+                trading_symbol=inst['symbol'],
+                exchange=inst['exch'],
+                segment=inst.get('segment', 'FNO'),
+                start_time=s_str,
+                end_time=e_str,
+                interval_in_minutes=1
             )
     except Exception as e1:
         try:
             res = groww.get_historical_candle_data(
-                trading_symbol=inst['symbol'], exchange=inst['exch'], segment=inst.get('segment', 'FNO'),
-                start_time=s_str, end_time=e_str, interval_in_minutes=1
+                trading_symbol=inst['symbol'],
+                exchange=inst['exch'],
+                segment=inst.get('segment', 'FNO'),
+                start_time=s_str,
+                end_time=e_str,
+                interval_in_minutes=1
             )
         except Exception as e2:
             log(f"Candle fetch error ({inst['symbol']}): {e1} | {e2}")
             return []
 
+    raw_list = []
+    if isinstance(res, dict):
+        raw_list = res.get('candles') or res.get('payload', {}).get('candles') or []
+
     out = []
-    if res and 'candles' in res:
-        for r in res['candles']:
-            t = dt.datetime.fromtimestamp(r[0]) if isinstance(r[0], (int, float)) else dt.datetime.fromisoformat(str(r[0])[:19])
-            out.append((t, float(r[1]), float(r[2]), float(r[3]), float(r[4])))
+    for r in raw_list:
+        t = dt.datetime.fromtimestamp(r[0]) if isinstance(r[0], (int, float)) else dt.datetime.fromisoformat(str(r[0])[:19])
+        out.append((t, float(r[1]), float(r[2]), float(r[3]), float(r[4])))
     return out
 
 def update_dashboard_candles(legs, session_date, end_dt=None):
@@ -1044,11 +1060,16 @@ def load_last_session_preview():
                 continue
             if days_back == 0 and dt.datetime.now().time() < dt.time(9, 30):
                 continue
-            t0 = dt.datetime.combine(candidate, STRIKE_TIME)
-            idx = candles(nifty, t0, t0 + dt.timedelta(minutes=1))
-            if idx:
+
+            day_candles = candles(
+                nifty,
+                dt.datetime.combine(candidate, dt.time(9, 15)),
+                dt.datetime.combine(candidate, dt.time(15, 30))
+            )
+            if day_candles:
                 last_session = candidate
-                close_928 = idx[0][4]
+                match_928 = [x for x in day_candles if x[0].hour == 9 and x[0].minute == 28]
+                close_928 = match_928[0][4] if match_928 else day_candles[min(13, len(day_candles)-1)][4]
                 break
 
         if not last_session:
@@ -1070,6 +1091,9 @@ def load_last_session_preview():
         if legs['CE']: BOT_STATE["ce_symbol"] = legs['CE']['symbol']
         if legs['PE']: BOT_STATE["pe_symbol"] = legs['PE']['symbol']
 
+        session_end = dt.datetime.combine(last_session, dt.time(15, 30))
+        update_dashboard_candles(legs, last_session, end_dt=session_end)
+
         for k, leg in legs.items():
             if not leg:
                 continue
@@ -1083,10 +1107,8 @@ def load_last_session_preview():
                 else:
                     BOT_STATE["pe_high"], BOT_STATE["pe_med"], BOT_STATE["pe_low"] = h_val, m_val, l_val
 
-        session_end = dt.datetime.combine(last_session, dt.time(15, 30))
-        update_dashboard_candles(legs, last_session, end_dt=session_end)
         refresh_market_telemetry()
-        log(f"✅ Loaded preview charts from {BOT_STATE['preview_date']} | CE H:{BOT_STATE['ce_high']} M:{BOT_STATE['ce_med']} L:{BOT_STATE['ce_low']}")
+        log(f"✅ Loaded preview charts from {BOT_STATE['preview_date']} | ATM: {atm} | CE H:{BOT_STATE['ce_high']} M:{BOT_STATE['ce_med']} L:{BOT_STATE['ce_low']}")
     except Exception as e:
         log(f"Last session preview note: {e}")
 
@@ -1241,6 +1263,12 @@ def main():
     idx = candles(nifty, t0, t0 + dt.timedelta(minutes=1))
     
     if not idx:
+        last_err = BOT_STATE["recent_logs"][-1] if BOT_STATE["recent_logs"] else ""
+        if "Access forbidden" in last_err or "403" in last_err:
+            keep_alive_off_hours(
+                "API Permission Error (403 Forbidden)",
+                "⚠️ Groww Market Data API returned 'Access forbidden'. Please enable/subscribe to the Market Data API plan in Groww Trading APIs settings."
+            )
         keep_alive_off_hours(
             "Market Holiday (NSE Closed)",
             "ഇന്ന് മാർക്കറ്റ് അവധിയാണ് (NSE Trading Holiday). ട്രേഡിംഗ് സ്ക്രിപ്റ്റ് റൺ ചെയ്യുന്നതല്ല; അവസാന സെഷൻ ചാർട്ടുകളും പോർട്ട്‌ഫോളിയോയും കാണാവുന്നതാണ്."
