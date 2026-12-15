@@ -1,10 +1,9 @@
 # ==============================================================================
 # A-R-S Nifty 50 Groww Algo Bot - Windows Local Setup & Runner (localSetupV2.ps1)
 # ==============================================================================
-$ErrorActionPreference = "Stop"
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
 
 # 0. Permanently allow local scripts for CurrentUser (so Right-Click -> Run with PowerShell works forever)
 try {
