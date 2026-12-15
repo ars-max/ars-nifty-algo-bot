@@ -19,7 +19,7 @@ SIDEWAYS_PROFIT = 16.0
 START_RANGE = dt.time(9, 16)
 END_RANGE = dt.time(9, 29)
 STRIKE_TIME = dt.time(9, 28)
-END_TIME = dt.time(15, 0)
+END_TIME = dt.time(15, 30)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
