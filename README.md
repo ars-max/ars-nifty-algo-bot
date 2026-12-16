@@ -103,4 +103,57 @@ function appendTradeRow(sheet, data) {
 Monthly Review: ഓരോ മാസം മാറുമ്പോഴും (ഉദാഹരണത്തിന് ജനുവരി 1 ആകുമ്പോൾ 2027-01 എന്ന പേരിൽ) പുതിയ ടാബ് തനിയെ ഉണ്ടാകും. ആ ടാബിന്റെ ഏറ്റവും മുകളിലത്തെ വരിയിൽ തന്നെ ആ മാസത്തെ Total Trades, Net Points, Net Rupees എന്നിവ തനിയെ കണക്കുകൂട്ടി കാണിക്കുകയും ചെയ്യും.
 
 (ശ്രദ്ധിക്കുക: Apps Script-ൽ ഈ മാറ്റം വരുത്തിയ ശേഷം മുകളിൽ Deploy → Manage deployments → Edit (Pencil icon) → Version: New version → Deploy കൊടുക്കാൻ മറക്കരുത്, എങ്കിലേ പുതിയ മാറ്റം ആക്ടീവ് ആകൂ).
-  
+
+
+  -R-S NIFTY 50 ALGO TERMINAL — Updated Master Plan
+1. Modern UI & Custom Branding (Desktop + Mobile App View)
+
+Matte Obsidian & Lime-Mint Theme: കണ്ണിന് ആയാസമില്ലാത്ത ഡാർക്ക്-ഒബ്സിഡിയൻ തീമും, ഇടതുവശത്ത് നിങ്ങളുടെ ARS വെക്റ്റർ ലോഗോയും (ആവശ്യമെങ്കിൽ logo.png ഉപയോഗിക്കാനുള്ള സൗകര്യത്തോടെ).
+
+Mobile-First Responsive Design: ഫോണിൽ തുറക്കുമ്പോൾ താഴെ Bottom Navigation Bar (Terminal, Charts, Portfolio, Logs), വലിയ ടച്ച് ബട്ടണുകൾ, മുകളിൽ പിൻ ചെയ്ത Sticky PnL & Live IST Clock, കൂടാതെ CE / PE Full-Width Chart Tabs എന്നിവ ലഭിക്കും.
+
+2. Pre-Market & Early Open Mode (9:00 AM – 9:30 AM Live Preview) (പുതുതായി ഉൾപ്പെടുത്തിയത്)
+
+രാവിലെ 9:00 AM-നോ 9:15 AM-നോ സ്ക്രിപ്റ്റ് റൺ ചെയ്താലുടൻ ഡാഷ്‌ബോർഡ് ആക്ടീവ് ആകും.
+
+9:30 AM ആകുന്നത് വരെ ചാർട്ട് ഏരിയ ശൂന്യമായി കിടക്കുന്നതിന് പകരം അവസാന സെഷനിലെ പ്രിവ്യൂ ചാർട്ടുകൾ കാണിക്കുകയും, ഒപ്പം ലൈവ് Nifty Spot, India VIX, Groww Margin, Live IST Clock (HH:MM:SS) എന്നിവ അപ്‌ഡേറ്റ് ആയിക്കൊണ്ടിരിക്കുകയും ചെയ്യും.
+
+കൃത്യം 9:30:05 AM ആകുമ്പോൾ തനിയെ ഇന്നത്തെ ATM/ITM സ്ട്രൈക്കുകളിലേക്കും 5-Level Grid-ലേക്കും സ്വിച്ച് ചെയ്ത് ലൈവ് ട്രേഡിംഗ് ആരംഭിക്കും.
+
+3. Core Strategy & Smart Candle Logic
+
+5-Level Grid & Strike Selection: 9:28 AM Nifty Spot അനുസരിച്ച് ITM സ്ട്രൈക്കുകളും (150 / 100 / 50 ITM), 9:16–9:29 AM ഹൈയിൽ നിന്ന് P6, HI, M6, M12, M24 ലെവലുകളും മാർക്ക് ചെയ്യുന്നു.
+
+Asymmetric Candle Trigger:
+
+Target (+16 pts): ക്യാൻഡിലിന്റെ Wick (High) ടാർഗെറ്റ് തൊട്ടാൽ തന്നെ ഉടൻ പ്രോഫിറ്റ് ബുക്ക് ചെയ്യും.
+
+Entry & Stop Loss (-15 pts): ക്യാൻഡിലിന്റെ Body (Open/Close) ആ ലെവൽ തൊട്ടാൽ മാത്രമേ ട്രിഗർ ആകൂ (വാലുകളിലെ സ്പൈക്കുകളിൽ SL അടിക്കില്ല).
+
+Next Possible Entry & Sentiment Meter: CE, PE ചാർട്ടുകളിൽ അടുത്ത എൻട്രി ലെവലിൽ ഒരു തിളങ്ങുന്ന ഡാഷ്ഡ് ലൈനും, എത്ര പോയിന്റ് അകലെയാണ് (e.g., 2.5 pts away) എന്ന ലൈവ് ബാഡ്ജും കാണിക്കും.
+
+4. Optional Strategy Filters (Dashboard ON/OFF Switches)
+
+നിലവിലെ സ്ട്രാറ്റജിയിൽ മാറ്റം വരുത്താതെ, ഭാവിയിൽ മൾട്ടിപ്പിൾ ലോട്ടുകൾ ഉപയോഗിക്കുമ്പോൾ ആവശ്യമെങ്കിൽ മാത്രം ഓൺ ചെയ്യാവുന്ന സ്വിച്ചുകൾ:
+
+Break-Even Trailing SL: +10 pts ലാഭത്തിൽ എത്തിയാൽ SL തനിയെ Entry പ്രൈസിലേക്ക് മാറ്റുന്നു.
+
+Nifty VWAP Trend Filter: VWAP-ന് മുകളിൽ CE-യ്ക്കും താഴെ PE-യ്ക്കും മുൻഗണന നൽകുന്നു.
+
+2-SL Cooldown: തുടർച്ചയായി 2 SL അടിച്ചാൽ 30 മിനിറ്റ് വിശ്രമം എടുക്കുന്നു.
+
+Expiry 2:00 PM Cutoff: Expiry ദിവസങ്ങളിൽ ഉച്ചയ്ക്ക് 2:00 PM-ന് ശേഷം പുതിയ എൻട്രികൾ ഒഴിവാക്കുന്നു.
+
+5. Interactive Trading Controls & Safety
+
+1–50 Balance-Checked Lot Selector: നിങ്ങളുടെ Groww Available Margin പരിശോധിച്ച് എത്ര ലോട്ട് വരെ എടുക്കാൻ പറ്റുമെന്ന് കാണിക്കുകയും 1 മുതൽ 50 ലോട്ടുകൾ വരെ സെറ്റ് ചെയ്യാൻ അനുവദിക്കുകയും ചെയ്യുന്നു.
+
+Paper Trade ↔ Live Market Toggle: Confirmation Popup-ഓടുകൂടി ബോട്ട് റീസ്റ്റാർട്ട് ചെയ്യാതെ തന്നെ Paper-ൽ നിന്ന് Live-ലേക്ക് മാറാം.
+
+Manual & Visual Controls: 1-Click Quick Buy (CE / PE), ഡാഷ്‌ബോർഡിൽ നിന്ന് നേരിട്ട് Target / SL Points മാറ്റാനുള്ള ഇൻപുട്ടുകൾ, ചാർട്ടിൽ Buy / Exit Arrows, കൂടാതെ AUTO / CE / PE, Pause, Emergency Square Off ബട്ടണുകൾ.
+
+6. Alerts & Triple Reporting
+
+Color-Coded Banners & Audio Chimes: ഡെയ്‌ലി ടാർഗറ്റ് പൂർത്തിയാകുമ്പോൾ Lime-Green Banner, മാർക്കറ്റ് ക്ലോസ് ആകുമ്പോൾ സ്റ്റാറ്റസ് ബാനർ, ട്രേഡ് ഇവന്റുകൾക്ക് ശബ്ദ അലേർട്ടുകൾ.
+
+CSV + Telegram + Google Sheet: ലോക്കൽ CSV ഫയൽ അപ്‌ഡേറ്റും, Telegram ഗ്രൂപ്പ് ചാർട്ട്/CSV റിപ്പോർട്ടുകളും തുടരുന്നതോടൊപ്പം, GSHEET_URL വഴി Google Sheet-ലേക്കും ഓട്ടോ-സിങ്ക് ആകും.
