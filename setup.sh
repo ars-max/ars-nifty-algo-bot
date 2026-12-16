@@ -2,50 +2,29 @@
 set -e
 
 echo "=== 1. Setting Timezone to Asia/Kolkata (IST) ==="
-sudo timedatectl set-timezone Asia/Kolkata
+sudo timedatectl set-timezone Asia/Kolkata || true
+date
 
-echo "=== 2. Updating Ubuntu & Installing Prerequisites ==="
+echo "=== 2. Installing System Prerequisites ==="
 sudo apt-get update -y
-sudo apt-get install -y python3 python3-pip python3-venv git ufw curl cron
+sudo apt-get install -y python3 python3-pip python3-venv git curl
 
-echo "=== 3. Configuring Firewall (UFW) ==="
-if [ -z "$GITHUB_ACTIONS" ]; then
-    sudo ufw allow 22/tcp
-    sudo ufw allow 5000/tcp
-    sudo ufw --force enable
+# Only enable UFW firewall on a real Ubuntu VPS (skip inside GitHub Actions runner)
+if [ "$GITHUB_ACTIONS" != "true" ]; then
+  echo "=== 3. Configuring Ubuntu Firewall (UFW) ==="
+  sudo apt-get install -y ufw
+  sudo ufw allow 22/tcp
+  sudo ufw allow 5000/tcp
+  sudo ufw --force enable
 fi
 
-echo "=== 4. Setting up Virtual Environment & Libraries ==="
+echo "=== 4. Creating Bot Directory & Virtual Environment ==="
 mkdir -p ~/nifty_bot
-cd ~/nifty_bot
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv ~/nifty_bot/venv
+source ~/nifty_bot/venv/bin/activate
+
+echo "=== 5. Installing Python Libraries ==="
 pip install --upgrade pip
-pip install growwapi pyotp requests pandas flask matplotlib mplfinance
-
-echo "=== 5. Creating Systemd Service ==="
-if [ -z "$GITHUB_ACTIONS" ]; then
-    sudo bash -c "cat <<EOF > /etc/systemd/system/niftybot.service
-[Unit]
-Description=Nifty 50 Groww Algo Trading Bot & Live Monitor
-After=network.target
-
-[Service]
-Type=simple
-User=$USER
-WorkingDirectory=/home/$USER/nifty_bot
-EnvironmentFile=-/home/$USER/nifty_bot/.env
-ExecStart=/home/$USER/nifty_bot/venv/bin/python /home/$USER/nifty_bot/groww_bot.py
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF"
-
-    echo "$USER ALL=(ALL) NOPASSWD: /bin/systemctl restart niftybot.service, /bin/systemctl status niftybot.service" | sudo tee /etc/sudoers.d/niftybot
-    sudo systemctl daemon-reload
-    sudo systemctl enable niftybot.service
-fi
+pip install growwapi pyotp requests pandas flask matplotlib mplfinance gspread
 
 echo "=== SETUP COMPLETE! ==="
