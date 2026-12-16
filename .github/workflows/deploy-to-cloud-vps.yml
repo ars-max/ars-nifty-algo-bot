@@ -1,0 +1,131 @@
+name: Manual Deploy to Ubuntu VPS
+
+# പുഷിൽ ഓട്ടോമാറ്റിക് ആയി റൺ ആകില്ല; GitHub Actions-ൽ "Run workflow" അമർത്തുമ്പോൾ മാത്രം റൺ ആകും
+on:
+  workflow_dispatch:
+    inputs:
+      install_dependencies:
+        description: "Install/Update Python packages & server setup? (true for new VPS)"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+jobs:
+  validate-and-deploy:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 1. Checkout Repository Code
+        uses: actions/checkout@v4
+
+      - name: 2. Validate Python Syntax Before Deploying
+        run: |
+          python3 -m py_compile groww_bot.py
+          echo "✅ Syntax check passed! Safe to deploy."
+
+      - name: 3. Prepare Target Folder on Ubuntu VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            mkdir -p ~/nifty_bot
+
+      - name: 4. Upload groww_bot.py to Ubuntu VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: "groww_bot.py"
+          target: "/home/${{ secrets.SERVER_USER }}/nifty_bot"
+
+      - name: 5. Configure Server, Inject Secrets (.env) & Restart Bot Service
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          INSTALL_DEPS: ${{ github.event.inputs.install_dependencies }}
+          GROWW_API_KEY: ${{ secrets.GROWW_API_KEY }}
+          GROWW_TOTP_SECRET: ${{ secrets.GROWW_TOTP_SECRET }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          WEB_USER: ${{ secrets.WEB_USER }}
+          WEB_PASS: ${{ secrets.WEB_PASS }}
+          GSHEET_URL: ${{ secrets.GSHEET_URL }}
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: INSTALL_DEPS,GROWW_API_KEY,GROWW_TOTP_SECRET,TG_TOKEN,TG_CHAT_ID,WEB_USER,WEB_PASS,GSHEET_URL
+          script: |
+            set -e
+            cd ~/nifty_bot
+
+            # പുതിയ VPS ആണെങ്കിൽ (അല്ലെങ്കിൽ install_dependencies=true ആണെങ്കിൽ) സെർവർ തയ്യാറാക്കുന്നു
+            if [ "$INSTALL_DEPS" = "true" ]; then
+              echo "=== Configuring IST Timezone, Firewall & Python Environment ==="
+              sudo timedatectl set-timezone Asia/Kolkata || true
+              sudo apt-get update -y
+              sudo apt-get install -y python3 python3-pip python3-venv ufw
+              sudo ufw allow 22/tcp || true
+              sudo ufw allow 5000/tcp || true
+              sudo ufw --force enable || true
+
+              if [ ! -d "venv" ]; then
+                python3 -m venv venv
+              fi
+              ./venv/bin/pip install --upgrade pip
+              ./venv/bin/pip install growwapi pyotp requests pandas flask matplotlib mplfinance gspread
+            fi
+
+            # GitHub Secrets സുരക്ഷിതമായി .env ഫയലിലേക്ക് എഴുതുന്നു
+            cat <<EOF > .env
+            GROWW_API_KEY=$GROWW_API_KEY
+            GROWW_TOTP_SECRET=$GROWW_TOTP_SECRET
+            TG_TOKEN=$TG_TOKEN
+            TG_CHAT_ID=$TG_CHAT_ID
+            WEB_USER=$WEB_USER
+            WEB_PASS=$WEB_PASS
+            GSHEET_URL=$GSHEET_URL
+            EOF
+            chmod 600 .env
+            rm -f config.json
+
+            # Systemd Background Service സെറ്റ് ചെയ്യുന്നു (24x7 Auto-Restart)
+            SERVICE_FILE="/etc/systemd/system/niftybot.service"
+            sudo bash -c "cat <<EOF > $SERVICE_FILE
+            [Unit]
+            Description=A-R-S Nifty 50 Groww Algo Trading Bot
+            After=network.target
+
+            [Service]
+            Type=simple
+            User=$USER
+            WorkingDirectory=/home/$USER/nifty_bot
+            EnvironmentFile=/home/$USER/nifty_bot/.env
+            ExecStart=/home/$USER/nifty_bot/venv/bin/python /home/$USER/nifty_bot/groww_bot.py
+            Restart=always
+            RestartSec=10
+
+            [Install]
+            WantedBy=multi-user.target
+            EOF"
+
+            sudo systemctl daemon-reload
+            sudo systemctl enable niftybot.service
+            sudo systemctl restart niftybot.service
+            sleep 3
+            sudo systemctl is-active niftybot.service
+            echo "🚀 Deployment Successful!"
+
+      - name: 6. Print Live Dashboard Access Summary
+        run: |
+          echo "===================================================="
+          echo "🌐 LIVE DASHBOARD URL : http://${{ secrets.SERVER_IP }}:5000"
+          echo "👤 Login Username     : ${{ secrets.WEB_USER }}"
+          echo "===================================================="
+          echo "### 🚀 Ubuntu VPS Deployment Complete" >> $GITHUB_STEP_SUMMARY
+          echo "- **Dashboard URL:** http://${{ secrets.SERVER_IP }}:5000" >> $GITHUB_STEP_SUMMARY
+          echo "- **Username:** \`${{ secrets.WEB_USER }}\`" >> $GITHUB_STEP_SUMMARY
