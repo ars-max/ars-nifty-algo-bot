@@ -1,4 +1,4 @@
-name: Test & Deploy to Ubuntu Server
+name: Test Algo Bot & Live UI Preview
 
 on:
   push:
@@ -15,9 +15,10 @@ jobs:
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
       WEB_USER: ${{ secrets.WEB_USER }}
       WEB_PASS: ${{ secrets.WEB_PASS }}
+      GSHEET_URL: ${{ secrets.GSHEET_URL }}
     steps:
       - name: 1. Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: 2. Test Ubuntu Setup Script (setup.sh)
         run: |
@@ -28,40 +29,55 @@ jobs:
         run: |
           source ~/nifty_bot/venv/bin/activate
           python3 -m py_compile groww_bot.py
-          python3 -c "import groww_bot; assert groww_bot.cfg['groww_totp_token'], 'GROWW_API_KEY (TOTP Token) missing!'; assert groww_bot.cfg['groww_totp_secret'], 'GROWW_TOTP_SECRET missing!'; print('All checks passed!')"
+          python3 -c "import groww_bot; assert groww_bot.cfg['groww_totp_token'], 'GROWW_API_KEY missing!'; assert groww_bot.cfg['groww_totp_secret'], 'GROWW_TOTP_SECRET missing!'; print('✅ All syntax & secret checks passed!')"
 
-      - name: 4. Run Bot & Open Live Web Preview (3 Mins)
+      - name: 4. Run Bot & Open Live Web Preview (10 Mins)
         run: |
           source ~/nifty_bot/venv/bin/activate
-          
-          # Start the bot in the background
-          python3 groww_bot.py > bot_run.log 2>&1 &
-          sleep 5
+
+          # 1. Start groww_bot.py in background
+          nohup python3 groww_bot.py > bot_run.log 2>&1 &
+
+          # 2. Wait until Flask is actively listening on 127.0.0.1:5000 (expects HTTP 401 Basic Auth)
+          FLASK_READY=0
+          for i in {1..20}; do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5000 || true)
+            if [ "$CODE" = "401" ] || [ "$CODE" = "200" ]; then
+              FLASK_READY=1
+              echo "✅ Flask server is live on port 5000 (HTTP $CODE)"
+              break
+            fi
+            sleep 1
+          done
+
           cat bot_run.log
-          
-          # Install cloudflared cleanly via official release deb
-          curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          if [ "$FLASK_READY" -ne 1 ]; then
+            echo "❌ Flask did not start on port 5000! Check bot_run.log above."
+            exit 1
+          fi
+
+          # 3. Install official cloudflared package & force HTTP/2 (avoids Azure UDP/QUIC blocking)
+          curl -fsSL --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
           sudo dpkg -i cloudflared.deb
-          
-          # Start tunnel in background and capture logs
-          cloudflared tunnel --no-autoupdate --url http://127.0.0.1:5000 > tunnel.log 2>&1 &
-          
+
+          nohup cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:5000 > tunnel.log 2>&1 &
+
           PREVIEW_URL=""
           for i in {1..20}; do
-            PREVIEW_URL=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' tunnel.log | head -n 1 || true)
+            PREVIEW_URL=$(grep -Eo 'https://[a-zA-Z0-9-]+(\.trycloudflare\.com)' tunnel.log | head -n 1 || true)
             if [ -n "$PREVIEW_URL" ]; then
               break
             fi
-            sleep 3
+            sleep 2
           done
-          
-          # Fallback to localhost.run if Cloudflare Quick Tunnel is rate-limited
+
+          # 4. Authenticated SSH key fallback to localhost.run if Cloudflare hits 429 rate-limit
           if [ -z "$PREVIEW_URL" ]; then
-            echo "Cloudflare tunnel log output:"
-            cat tunnel.log
-            echo "Switching to fallback tunnel..."
-            ssh -o StrictHostKeyChecking=no -R 80:127.0.0.1:5000 nokey@localhost.run > fallback.log 2>&1 &
-            for i in {1..15}; do
+            echo "⚠️ Cloudflare Quick Tunnel unavailable; switching to localhost.run fallback..."
+            mkdir -p ~/.ssh
+            ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N "" -q
+            nohup ssh -tt -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -i ~/.ssh/id_ed25519 -R 80:127.0.0.1:5000 nokey@localhost.run > fallback.log 2>&1 &
+            for i in {1..20}; do
               PREVIEW_URL=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.lhr\.life' fallback.log | head -n 1 || true)
               if [ -n "$PREVIEW_URL" ]; then
                 break
@@ -69,15 +85,22 @@ jobs:
               sleep 2
             done
           fi
-          
+
           echo "===================================================="
-          echo "🌐 LIVE TEST LINK (Valid for 5 mins): $PREVIEW_URL"
+          echo "🌐 LIVE PREVIEW URL (Active for 10 mins): $PREVIEW_URL"
           echo "👤 Login Username: $WEB_USER"
           echo "===================================================="
-          
-          echo "### 🌐 Temporary Live Test Dashboard" >> $GITHUB_STEP_SUMMARY
-          echo "- **Preview Link:** [$PREVIEW_URL]($PREVIEW_URL)" >> $GITHUB_STEP_SUMMARY
-          echo "- **Username:** \`$WEB_USER\`" >> $GITHUB_STEP_SUMMARY
-          
-          sleep 500
 
+          # Send clickable preview URL straight to Telegram immediately
+          if [ -n "$PREVIEW_URL" ] && [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              -d "chat_id=${TG_CHAT_ID}" \
+              -d "text=🌐 A-R-S Temporary Test Dashboard (Active for 10 mins):%0A${PREVIEW_URL}%0A👤 User: ${WEB_USER}" > /dev/null || true
+          fi
+
+          echo "### 🌐 Temporary Live Test Dashboard" >> $GITHUB_STEP_SUMMARY
+          echo "- **Preview Link (Valid while job runs):** [$PREVIEW_URL]($PREVIEW_URL)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Username:** \`$WEB_USER\`" >> $GITHUB_STEP_SUMMARY
+
+          # Keep runner & tunnel alive for 10 minutes while you test
+          sleep 600
