@@ -25,6 +25,6 @@ source ~/nifty_bot/venv/bin/activate
 
 echo "=== 5. Installing Python Libraries ==="
 pip install --upgrade pip
-pip install growwapi pyotp requests pandas flask matplotlib mplfinance gspread
+pip install flask requests pyotp pandas matplotlib mplfinance python-dotenv tzdata growwapi
 
 echo "=== SETUP COMPLETE! ==="
